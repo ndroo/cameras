@@ -6,11 +6,6 @@ name: Deploy to home server
 on:
   push:
     branches: [main]
-  # Weekly rebuild + deploy (Sundays 09:30 UTC = 04:30 Eastern time standard time), after the VMs'
-  # weekly updates. A fresh build picks up the latest patched base image, so an app
-  # nobody touches still gets operating-system security fixes. Zero downtime, like any deploy.
-  schedule:
-    - cron: "30 9 * * 0"
   workflow_dispatch:
     inputs:
       rollback_to:

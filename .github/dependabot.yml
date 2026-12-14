@@ -1,6 +1,7 @@
 # Dependabot: weekly pull requests for outdated or vulnerable dependencies.
 # Security fixes also arrive as soon as an advisory is published (repo setting).
-# Each pull request builds; merging it deploys automatically.
+# Base images are pinned to an exact digest, so a patched base image arrives as a pull
+# request too. Nothing deploys on its own: merging a pull request is what deploys.
 version: 2
 updates:
   - package-ecosystem: "pip"
