@@ -1,0 +1,77 @@
+# Deploy to the home server (Proxmox side VM) with Kamal. See .github/workflows/deploy-home.yml.
+service: cameras
+image: ndroo/cameras
+
+servers:
+  web:
+    hosts:
+      - <%= ENV.fetch("DEPLOY_HOST") %>
+    options:
+      memory: 2g
+      cpus: 2
+
+ssh:
+  user: deploy
+
+proxy:
+  ssl: false            # Cloudflare handles HTTPS; traffic arrives through the tunnel
+  hosts:
+    - cameras.andrewmcgrath.info
+    - test-cameras.andrewmcgrath.info
+  app_port: 8000
+  healthcheck:
+    path: /healthz
+    interval: 3
+    timeout: 5
+
+registry:
+  server: ghcr.io
+  username: ndroo
+  password:
+    - KAMAL_REGISTRY_PASSWORD
+
+builder:
+  arch: amd64
+  cache:
+    type: gha
+
+env:
+  clear:
+    DATA_DIR: "/data"
+    DB_PATH: "/data/cameras.db"
+    BASE_URL: "https://cameras.andrewmcgrath.info"
+    HEALTH_INTERVAL: "600"
+    TZ_NAME: "America/Toronto"
+  secret:
+    - ADMIN_EMAIL
+    - ADMIN_NAME
+    - ADMIN_PHONE
+    - ALERT_TO
+    - ANTHROPIC_API_KEY
+    - AWS_ACCESS_KEY_ID
+    - AWS_ENDPOINT_URL_S3
+    - AWS_REGION
+    - AWS_SECRET_ACCESS_KEY
+    - BUCKET_NAME
+    - ECOBEE_EMAIL
+    - ECOBEE_PASSWORD
+    - ECOBEE_TOKEN_KEY
+    - ECOBEE_TOTP_SECRET
+    - GMAIL_APP_PASSWORD
+    - GMAIL_USER
+    - INTERNAL_SECRET
+    - TAPO_ACCESS_KEY
+    - TAPO_SECRET_KEY
+    - TPLINK_EMAIL
+    - TPLINK_PASSWORD
+    - TPLINK_TERMINAL_UUID
+    - TWILIO_ACCOUNT_SID
+    - TWILIO_API_KEY_SECRET
+    - TWILIO_API_KEY_SID
+    - TWILIO_AUTH_TOKEN
+    - TWILIO_FROM
+
+volumes:
+  - /srv/apps/cameras/data:/data
+
+retain_containers: 5   # keep the last 5 versions for instant rollback
