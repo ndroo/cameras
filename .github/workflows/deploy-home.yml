@@ -1,0 +1,117 @@
+# Deploys this app to the home server (Proxmox, side VM) with Kamal.
+# Runs on every push to main, and on demand from the Actions tab ("Run workflow"),
+# where you can also roll back to an earlier version.
+name: Deploy to home server
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      rollback_to:
+        description: "Roll back to this version (a git commit SHA). Leave empty to deploy the selected branch."
+        required: false
+        default: ""
+
+# One deploy at a time; a second push waits for the first instead of racing it.
+concurrency:
+  group: deploy-home-cameras
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write   # push the built image to GitHub's private registry (ghcr.io)
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # Join the private Tailscale network for this job only (tag:ci may only reach the
+      # side VM's SSH port; the node disappears when the job ends).
+      - uses: tailscale/github-action@6cae46e2d796f265265cfcf628b72a32b4d7cade # v3
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - uses: webfactory/ssh-agent@a6f90b1f127823b31d4d4a8d96047790581349bd # v0.9.1
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+
+      - name: Trust only the side VM's known host key
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.DEPLOY_KNOWN_HOSTS }}" >> ~/.ssh/known_hosts
+
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1
+        with:
+          ruby-version: "3.3"
+
+      - name: Install Kamal
+        run: gem install kamal -v 2.12.0 --no-document
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Deploy
+        if: ${{ github.event.inputs.rollback_to == '' }}
+        # One automatic retry: right after a push the registry occasionally isn't ready
+        # for the server to pull the new image yet (seen once on Dec 14).
+        run: |
+          kamal deploy || { echo "First attempt failed; retrying once in 20 seconds"; sleep 20; kamal deploy; }
+        env:
+          KAMAL_REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
+          ADMIN_NAME: ${{ secrets.ADMIN_NAME }}
+          ADMIN_PHONE: ${{ secrets.ADMIN_PHONE }}
+          ALERT_TO: ${{ secrets.ALERT_TO }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ECOBEE_EMAIL: ${{ secrets.ECOBEE_EMAIL }}
+          ECOBEE_PASSWORD: ${{ secrets.ECOBEE_PASSWORD }}
+          ECOBEE_TOKEN_KEY: ${{ secrets.ECOBEE_TOKEN_KEY }}
+          ECOBEE_TOTP_SECRET: ${{ secrets.ECOBEE_TOTP_SECRET }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          INTERNAL_SECRET: ${{ secrets.INTERNAL_SECRET }}
+          TAPO_ACCESS_KEY: ${{ secrets.TAPO_ACCESS_KEY }}
+          TAPO_SECRET_KEY: ${{ secrets.TAPO_SECRET_KEY }}
+          TPLINK_EMAIL: ${{ secrets.TPLINK_EMAIL }}
+          TPLINK_PASSWORD: ${{ secrets.TPLINK_PASSWORD }}
+          TPLINK_TERMINAL_UUID: ${{ secrets.TPLINK_TERMINAL_UUID }}
+          TWILIO_ACCOUNT_SID: ${{ secrets.TWILIO_ACCOUNT_SID }}
+          TWILIO_API_KEY_SECRET: ${{ secrets.TWILIO_API_KEY_SECRET }}
+          TWILIO_API_KEY_SID: ${{ secrets.TWILIO_API_KEY_SID }}
+          TWILIO_AUTH_TOKEN: ${{ secrets.TWILIO_AUTH_TOKEN }}
+          TWILIO_FROM: ${{ secrets.TWILIO_FROM }}
+
+      - name: Roll back
+        if: ${{ github.event.inputs.rollback_to != '' }}
+        run: kamal rollback "${{ github.event.inputs.rollback_to }}"
+        env:
+          KAMAL_REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
+          ADMIN_NAME: ${{ secrets.ADMIN_NAME }}
+          ADMIN_PHONE: ${{ secrets.ADMIN_PHONE }}
+          ALERT_TO: ${{ secrets.ALERT_TO }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ECOBEE_EMAIL: ${{ secrets.ECOBEE_EMAIL }}
+          ECOBEE_PASSWORD: ${{ secrets.ECOBEE_PASSWORD }}
+          ECOBEE_TOKEN_KEY: ${{ secrets.ECOBEE_TOKEN_KEY }}
+          ECOBEE_TOTP_SECRET: ${{ secrets.ECOBEE_TOTP_SECRET }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          INTERNAL_SECRET: ${{ secrets.INTERNAL_SECRET }}
+          TAPO_ACCESS_KEY: ${{ secrets.TAPO_ACCESS_KEY }}
+          TAPO_SECRET_KEY: ${{ secrets.TAPO_SECRET_KEY }}
+          TPLINK_EMAIL: ${{ secrets.TPLINK_EMAIL }}
+          TPLINK_PASSWORD: ${{ secrets.TPLINK_PASSWORD }}
+          TPLINK_TERMINAL_UUID: ${{ secrets.TPLINK_TERMINAL_UUID }}
+          TWILIO_ACCOUNT_SID: ${{ secrets.TWILIO_ACCOUNT_SID }}
+          TWILIO_API_KEY_SECRET: ${{ secrets.TWILIO_API_KEY_SECRET }}
+          TWILIO_API_KEY_SID: ${{ secrets.TWILIO_API_KEY_SID }}
+          TWILIO_AUTH_TOKEN: ${{ secrets.TWILIO_AUTH_TOKEN }}
+          TWILIO_FROM: ${{ secrets.TWILIO_FROM }}

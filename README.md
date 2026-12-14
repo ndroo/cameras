@@ -51,7 +51,8 @@ run), `ALERT_TO`, optional `ECOBEE_EMAIL/PASSWORD/TOTP_SECRET`.
 The app pings `WATCH_URLS` (the 180 Beatrice site and andrewmcgrath.info) every 5 minutes and
 texts every admin after two failed checks (and again when the site is back). At 03:30 Toronto
 time it copies the SQLite database and the heating data to `$DATA_DIR/backups` (four weeks kept)
-and uploads both to the Tigris bucket in `BUCKET_NAME`. Admin → System shows the state of all three
+and, if `BUCKET_NAME` is set, uploads both to that bucket (off on the home server since Dec 14 2026;
+the server's own backups cover this data, and off-site copies will go to Cloudflare R2). Admin → System shows the state of all three
 and has "run a cycle now" / "back up now" buttons.
 
 ## Running
