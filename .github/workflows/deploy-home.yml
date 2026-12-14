@@ -5,7 +5,7 @@ name: Deploy to home server
 
 on:
   push:
-    branches: [main, claude/home-server-deploy]   # TEMPORARY: first deploy from this branch; removed before merge
+    branches: [main]
   workflow_dispatch:
     inputs:
       rollback_to:
@@ -59,7 +59,10 @@ jobs:
 
       - name: Deploy
         if: ${{ github.event.inputs.rollback_to == '' }}
-        run: kamal deploy
+        # One automatic retry: right after a push the registry occasionally isn't ready
+        # for the server to pull the new image yet (seen once on Dec 14).
+        run: |
+          kamal deploy || { echo "First attempt failed; retrying once in 20 seconds"; sleep 20; kamal deploy; }
         env:
           KAMAL_REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
           ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
