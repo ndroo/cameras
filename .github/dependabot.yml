@@ -1,0 +1,31 @@
+# Dependabot: weekly pull requests for outdated or vulnerable dependencies.
+# Security fixes also arrive as soon as an advisory is published (repo setting).
+# Base images are pinned to an exact digest, so a patched base image arrives as a pull
+# request too. Nothing deploys on its own: merging a pull request is what deploys.
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    ignore:
+      # Major runtime upgrades (e.g. Node 22 -> 24) are done deliberately, not automatically.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    groups:
+      actions:
+        patterns: ["*"]

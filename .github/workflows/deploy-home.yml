@@ -58,7 +58,7 @@ jobs:
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Deploy
-        if: ${{ github.event.inputs.rollback_to == '' }}
+        if: ${{ !inputs.rollback_to }}
         # One automatic retry: right after a push the registry occasionally isn't ready
         # for the server to pull the new image yet (seen once on Dec 14).
         run: |
@@ -89,8 +89,8 @@ jobs:
           TWILIO_FROM: ${{ secrets.TWILIO_FROM }}
 
       - name: Roll back
-        if: ${{ github.event.inputs.rollback_to != '' }}
-        run: kamal rollback "${{ github.event.inputs.rollback_to }}"
+        if: ${{ inputs.rollback_to }}
+        run: kamal rollback "${{ inputs.rollback_to }}"
         env:
           KAMAL_REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
           ADMIN_EMAIL: ${{ secrets.ADMIN_EMAIL }}
