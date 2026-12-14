@@ -67,11 +67,6 @@ jobs:
           ADMIN_PHONE: ${{ secrets.ADMIN_PHONE }}
           ALERT_TO: ${{ secrets.ALERT_TO }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          AWS_ENDPOINT_URL_S3: ${{ secrets.AWS_ENDPOINT_URL_S3 }}
-          AWS_REGION: ${{ secrets.AWS_REGION }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          BUCKET_NAME: ${{ secrets.BUCKET_NAME }}
           ECOBEE_EMAIL: ${{ secrets.ECOBEE_EMAIL }}
           ECOBEE_PASSWORD: ${{ secrets.ECOBEE_PASSWORD }}
           ECOBEE_TOKEN_KEY: ${{ secrets.ECOBEE_TOKEN_KEY }}
@@ -100,11 +95,6 @@ jobs:
           ADMIN_PHONE: ${{ secrets.ADMIN_PHONE }}
           ALERT_TO: ${{ secrets.ALERT_TO }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          AWS_ENDPOINT_URL_S3: ${{ secrets.AWS_ENDPOINT_URL_S3 }}
-          AWS_REGION: ${{ secrets.AWS_REGION }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          BUCKET_NAME: ${{ secrets.BUCKET_NAME }}
           ECOBEE_EMAIL: ${{ secrets.ECOBEE_EMAIL }}
           ECOBEE_PASSWORD: ${{ secrets.ECOBEE_PASSWORD }}
           ECOBEE_TOKEN_KEY: ${{ secrets.ECOBEE_TOKEN_KEY }}
