@@ -126,6 +126,144 @@ if (D.canPause) {
     privacyPost(fd).catch(e => { ev.target.disabled = false; err.textContent = e.message; err.hidden = false; }); });
 }
 
+// ---------------------------------------------------------------- SD card: the line under the timeline, and a
+// "not formatted" box over the picture for admins (a new card has to be formatted by the camera before it records).
+// Read live from the camera when the page opens, when the tab comes back into view (a card was just put in),
+// every 90 s for admins, and every few seconds while a format runs.
+const sdFmt = $("#sdFmt"), sdFmtGo = $("#sdFmtGo"), sdFmtLater = $("#sdFmtLater"), sdFmtErr = $("#sdFmtErr"), sdFmtBar = $("#sdFmtBar"), sdFmtLeave = $("#sdFmtLeave");
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const sdSize = s => String(s || "").replace(/(\d)([KMGT]?B)$/, "$1 $2");       // "111.3GB" -> "111.3 GB"
+const SD_LATER = "sdFmtLater:" + D.camId;
+let sdMode = null, sdWatch = null, sdTimer = 0, sdBusy = false, sdAt = 0, sdLeave = null;
+const cardMsg = () => S.sd && S.sd.state === "unformatted" ? "SD card not formatted" : S.sd && S.sd.state === "formatting" ? "SD card being formatted" : "";
+
+function sdLine() {
+  const el = $("#cardInfo"), sd = S.sd;
+  if (!sd) return;
+  el.textContent = sd.state === "none" ? "This camera has no SD card, so there's no recorded footage. Live view still works."
+    : sd.state === "unformatted" ? "The SD card isn't formatted yet, so the camera isn't recording to it."
+    : sd.state === "formatting" ? "The SD card is being formatted. Recording starts when it's done."
+    : sd.state === "problem" ? `The camera can't use its SD card (${sd.status || "unknown problem"}). It likely needs replacing.`
+    : `Card: ${sdSize(sd.total)}, ${sdSize(sd.free)} free${sd.loop ? ", oldest footage is overwritten as it fills" : ""}. Footage comes straight from the card, so playback takes a few seconds to start.`;
+  if (sd.state === "unformatted" && sd.canFormat) {
+    const b = document.createElement("button"); b.type = "button"; b.className = "link"; b.textContent = "Format it";
+    b.addEventListener("click", () => sdShow("ask"));
+    el.append(" ", b);
+  }
+}
+function sdOpen() {
+  if (!sdFmt.hidden && !sdFmt.classList.contains("out")) return;
+  sdFmt.hidden = false; sdFmt.classList.add("out"); void sdFmt.offsetWidth; sdFmt.classList.remove("out");   // fade in
+}
+function sdClose() {
+  sdMode = null; sdStopLeave();
+  if (sdFmt.hidden) return;
+  if (calm) { sdFmt.hidden = true; return; }
+  sdFmt.classList.add("out");
+  setTimeout(() => { if (sdFmt.classList.contains("out")) sdFmt.hidden = true; }, 260);
+}
+function sdShow(mode, note) {
+  const sd = S.sd || {};
+  sdMode = mode; sdStopLeave();
+  sdFmt.classList.toggle("done", mode === "done");
+  sdFmtErr.hidden = !note; sdFmtErr.textContent = note || "";
+  sdFmtGo.hidden = mode !== "ask"; sdFmtBar.hidden = mode !== "formatting";
+  if (mode === "ask") {
+    $("#sdFmtTitle").textContent = "SD card not formatted";
+    $("#sdFmtTxt").textContent = `${sd.total ? `This ${sdSize(sd.total)} card` : "This card"} has to be formatted before the camera can record to it. Formatting erases anything already on it.`;
+    sdFmtLater.textContent = "Not now";
+  } else if (mode === "formatting") {
+    $("#sdFmtTitle").textContent = "Formatting the SD card…";
+    $("#sdFmtTxt").textContent = sdWatch && sdWatch.slow ? "Still going. Check back in a few minutes." : "Takes about a minute. It carries on if you leave this page.";
+    const pct = sd.state === "formatting" ? sd.percent : null;
+    sdFmtBar.classList.toggle("unknown", !pct);
+    sdFmtBar.firstElementChild.style.width = pct ? pct + "%" : "";
+    sdFmtLater.textContent = "Hide";
+  } else {
+    $("#sdFmtTitle").textContent = "SD card ready";
+    $("#sdFmtTxt").textContent = "The camera is recording to it now.";
+    sdFmtLater.textContent = "OK";
+    sdStartLeave();
+  }
+  sdOpen();
+}
+// the "ready" note leaves by itself after 4 s (paused while the pointer or focus is on it); not with reduced motion
+function sdStartLeave() {
+  if (calm) return;
+  const box = sdFmt.firstElementChild, bar = sdFmtLeave.firstElementChild;
+  let left = 4000, last = performance.now();
+  const paused = () => box.matches(":hover") || box.contains(document.activeElement);
+  sdFmtLeave.hidden = false;
+  sdLeave = setInterval(() => {
+    const t = performance.now(); if (!paused()) left -= t - last; last = t;
+    bar.style.width = Math.max(0, left / 40) + "%";
+    if (left <= 0) sdClose();
+  }, 50);
+}
+function sdStopLeave() { clearInterval(sdLeave); sdLeave = null; sdFmtLeave.hidden = true; }
+
+// what the newest answer from the camera means for the box
+function sdApply() {
+  const sd = S.sd, st = sd.state;
+  sdLine();
+  if (S.loaded) { if (cardMsg() && /^Couldn't read the card/.test(status.textContent)) status.textContent = ""; draw(); }
+  if (!sd.canFormat) return;
+  if (sdWatch) {                              // a format we started (or found running)
+    const age = Date.now() - sdWatch.since;
+    if (st === "formatting" || (st === "unformatted" && age < 30000)) {   // it can take a moment to start
+      if (age > 5 * 60000) { sdWatch.slow = true; }
+      if (!sdWatch.hidden) sdShow("formatting");      // "Hide" keeps it out of the way until it's done
+      return;
+    }
+    sdWatch = null;
+    if (st === "card") { sdShow("done"); return; }
+    if (st === "unformatted") { sdShow("ask", "The camera didn't format the card. Try again, or try another card."); return; }
+    if (st === "problem") { sdShow("ask", `The camera still can't use the card (${sd.status || "unknown problem"}). It likely needs replacing.`); sdFmtGo.hidden = true; return; }
+    sdClose(); return;                        // card taken out
+  }
+  if (st === "formatting") { sdWatch = { since: Date.now() - 30000 }; sdShow("formatting"); return; }
+  if (st === "unformatted") {
+    let later = false; try { later = sessionStorage.getItem(SD_LATER) === "1"; } catch {}
+    if (!later && sdMode !== "ask") sdShow("ask");
+    return;
+  }
+  if (sdMode === "ask") sdClose();            // formatted somewhere else meanwhile
+}
+async function checkSd() {
+  if (sdBusy) return;
+  sdBusy = true; clearTimeout(sdTimer);
+  try {
+    const r = await fetch(`/cam/${D.camId}/sd.json`);
+    if (r.ok) { S.sd = await r.json(); sdAt = Date.now(); sdApply(); }
+  } catch {} finally { sdBusy = false; }
+  const next = sdWatch ? (sdWatch.slow ? 0 : 4000) : (S.sd && S.sd.canFormat ? 90000 : 0);
+  if (next) sdTimer = setTimeout(() => { if (document.visibilityState === "visible" || sdWatch) checkSd(); else sdTimer = 0; }, next);
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && Date.now() - sdAt > 15000 && (!S.sd || S.sd.canFormat)) checkSd();
+});
+function sdFormatStarted() {
+  S.sd = { ...(S.sd || {}), state: "formatting", percent: null, canFormat: true };
+  sdWatch = { since: Date.now() };
+  sdApply();
+  clearTimeout(sdTimer); sdTimer = setTimeout(checkSd, 4000);
+}
+sdFmtGo.addEventListener("click", async () => {
+  sdFmtErr.hidden = true; sdFmtGo.disabled = true; sdFmtGo.textContent = "Starting…";
+  try {
+    const fd = new FormData(); fd.set("action", "format");
+    const r = await fetch(`/cam/${D.camId}/action`, { method: "POST", body: fd }), j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) throw new Error(j.error || j.detail || "The camera didn't start formatting. Try again.");
+    sdFormatStarted();
+  } catch (e) { sdFmtErr.textContent = e.message; sdFmtErr.hidden = false; }
+  finally { sdFmtGo.disabled = false; sdFmtGo.textContent = "Format card"; }
+});
+sdFmtLater.addEventListener("click", () => {
+  if (sdMode === "ask") { try { sessionStorage.setItem(SD_LATER, "1"); } catch {} }
+  if (sdMode === "formatting" && sdWatch) sdWatch.hidden = true;
+  sdClose();
+});
+
 // ---------------------------------------------------------------- day / night mode (admins; read live from the camera)
 const NIGHTS = { inf_night_vision: ["Infrared", "Black & white, invisible infrared light"], md_night_vision: ["Colour when there's motion", "Spotlight comes on and the picture goes colour when something moves"],
   wtl_night_vision: ["Full colour", "Spotlight stays on all night for a colour picture"], dbl_night_vision: ["Dual light", "Infrared, with the light coming on for motion"] };
@@ -214,6 +352,8 @@ if (D.isAdmin) {
     if (cfg.presets && !cfg.presets.length) pl.innerHTML = `<li class="muted small">None yet.</li>`;
     const sd = cfg.sd, sdEl = $("#setSd"), fmt = $("#sdFormat");
     if (!sd || sd.status === "offline") { sdEl.textContent = "No card in the camera."; fmt.hidden = true; }
+    else if (sd.status === "formatting") { sdEl.textContent = "Formatting…"; fmt.hidden = true; }
+    else if (sd.status === "unformatted" || sd.status === "uninitialized") { sdEl.textContent = "Not formatted yet, so the camera can't record to it."; fmt.hidden = false; }
     else {
       const bad = sd.detect_status === "failed" || sd.rw_attr === "r";
       const size = sd.total_space === "0B" ? sd.video_total_space : sd.total_space;
@@ -238,7 +378,7 @@ if (D.isAdmin) {
   $("#sdFormat").addEventListener("click", async ev => {
     if (!confirm("Format the SD card? Every recording on it is erased. This can't be undone.")) return;
     ev.target.disabled = true; err.hidden = true;
-    try { await act({ action: "format" }); $("#setSd").textContent = "Formatting… check back in a minute."; } catch (e) { fail(e); } finally { ev.target.disabled = false; }
+    try { await act({ action: "format" }, true); modal.hidden = true; sdFormatStarted(); } catch (e) { fail(e); } finally { ev.target.disabled = false; }
   });
   $("#camReboot").addEventListener("click", async ev => {
     if (!confirm("Restart this camera? It goes offline for about a minute.")) return;
@@ -678,7 +818,7 @@ function drawLegend() {
     L.appendChild(b);
   }
   if (S.privacy.length) L.insertAdjacentHTML("beforeend", `<span><i class="privSw"></i>privacy mode (hidden)</span>`);
-  if (S.loaded && !S.clips.length) L.insertAdjacentHTML("beforeend", `<span class="muted">${S.nocard ? "no SD card" : "no footage in this range"}</span>`);
+  if (S.loaded && !S.clips.length) L.insertAdjacentHTML("beforeend", `<span class="muted">${cardMsg() || (S.nocard ? "no SD card" : "no footage in this range")}</span>`);
 }
 function drawMini() {
   mini.hidden = !view; if (!view) return;
@@ -867,11 +1007,11 @@ function drawEvents() {
 // ---------------------------------------------------------------- loading: a day, or the last 24 h / 7 / 30 days
 const shift = (key, n) => { const d = new Date(+key.slice(0, 4), +key.slice(4, 6) - 1, +key.slice(6, 8) + n); return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`; };
 const keyOf = t => ymd(new Date(t * 1000));
-let sdLoaded = false, loadSeq = 0;
+let loadSeq = 0;
 function setBusy(on, txt) { const l = $("#tlLoading"); l.hidden = !on; if (txt) l.querySelector("span").textContent = txt; $("#tl").classList.toggle("loading", on); $("#dayPrev").disabled = on; $("#dayNext").disabled = on || S.date >= today(); }
 async function fetchDay(key, seq) {
   for (let attempt = 0; ; attempt++) {
-    const r = await fetch(`/cam/${D.camId}/recordings.json?date=${key}${sdLoaded ? "" : "&sd=1"}`);
+    const r = await fetch(`/cam/${D.camId}/recordings.json?date=${key}`);
     if (seq !== loadSeq) return null;
     if (r.ok) return r.json();
     const msg = (await r.json().catch(() => ({}))).detail || String(r.status);
@@ -882,9 +1022,7 @@ async function fetchDay(key, seq) {
 function absorb(key, j) {
   if (S.range === "day" && j.dayStart) { S.from = j.dayStart; S.to = j.dayEnd; }
   S.days.set(key, j);
-  if (j.nocard) { S.nocard = true; $("#cardInfo").textContent = "This camera has no SD card, so there's no recorded footage. Live view still works."; }
-  if (j.sd) { sdLoaded = true; const sd = j.sd; const size = sd.total_space === "0B" ? sd.video_total_space : sd.total_space;
-    $("#cardInfo").textContent = `Card: ${size}, ${sd.free_space} free${sd.loop_record_status === "1" ? ", oldest footage is overwritten as it fills" : ""}. Footage comes straight from the card, so playback takes a few seconds to start.`; }
+  if (j.nocard) { S.nocard = true; if (!S.sd) $("#cardInfo").textContent = "This camera has no SD card, so there's no recorded footage. Live view still works."; }
   const inR = x => x.end > S.from && x.start < S.to;
   const all = [...S.days.values()];
   const seen = new Set();
@@ -914,7 +1052,7 @@ async function load(at) {
   for (let i = 0; i < keys.length; i++) {
     setBusy(true, keys.length > 1 ? `Reading the card: ${fmtD(keys[i])} (${i + 1} of ${keys.length})…` : `Reading the card for ${fmtD(keys[i])}…`);
     try { const j = await fetchDay(keys[i], seq); if (!j) return; if (j.stale) stale = Math.max(stale, j.stale); absorb(keys[i], j); }
-    catch (e) { if (seq !== loadSeq) return; failed++; if (keys.length === 1) { setBusy(false); status.textContent = "Couldn't read the card: " + e.message; S.loaded = true; draw(); return; } }
+    catch (e) { if (seq !== loadSeq) return; failed++; if (keys.length === 1) { setBusy(false); status.textContent = cardMsg() ? "" : "Couldn't read the card: " + e.message; S.loaded = true; draw(); return; } }
     if (seq !== loadSeq) return;
     if (i === 0 && at) { setBusy(false); play(at); }
     draw(); drawEvents();
@@ -969,4 +1107,5 @@ $("#nextM").addEventListener("click", () => { const y = +S.month.slice(0, 4), m 
 S.days = new Map();
 layout(); draw(); drawEvents(); drawSound(); showSeek();
 if (D.at) { S.mode = "play"; S.t = D.at; load(D.at); } else { goLive(); load(); }
+checkSd();
 loadMonth(S.month);

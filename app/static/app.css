@@ -269,6 +269,31 @@ button.busy{opacity:.7;cursor:progress}
 .stage .privacy>div{display:flex;flex-direction:column;gap:8px;align-items:center;padding:16px}
 .stage .privacy .small{color:#b8bfcc}
 .stage .privacy button{width:auto;margin-top:6px}
+
+/* SD card needs formatting: a box over the (dimmed, still playing) picture, admins only */
+.stage .sdFmt{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:12px;background:rgba(0,0,0,.55);z-index:4;
+  opacity:1;transition:opacity .25s ease}
+.stage .sdFmt[hidden]{display:none}
+.stage .sdFmt.out{opacity:0}
+.sdFmtBox{display:flex;flex-direction:column;align-items:center;gap:8px;width:330px;max-width:100%;max-height:100%;overflow:hidden;padding:18px 18px 16px;
+  background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:16px;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,.45);
+  transform:none;transition:transform .25s ease}
+.stage .sdFmt.out .sdFmtBox{transform:translateY(8px) scale(.98)}
+.sdFmtIc{font-size:30px;line-height:1}
+#sdFmtTxt{color:var(--muted)}
+.sdFmtBtns{display:flex;gap:8px;justify-content:center;margin-top:4px}
+.sdFmtBtns button[hidden]{display:none}
+.sdFmtBar{position:relative;width:100%;height:6px;border-radius:3px;background:var(--line);overflow:hidden}
+.sdFmtBar[hidden]{display:none}
+.sdFmtBar i{position:absolute;left:0;top:0;bottom:0;width:0;background:var(--acc);border-radius:3px;transition:width .6s ease}
+.sdFmtBar.unknown i{width:30%;animation:dlSlide 1.4s ease-in-out infinite alternate}
+.sdFmt.done .sdFmtIc::after{content:" ✓";color:var(--ok);font-weight:700}
+.sdFmtLeave{position:relative;width:100%;height:3px;border-radius:2px;background:var(--line);overflow:hidden;margin-top:2px}
+.sdFmtLeave[hidden]{display:none}
+.sdFmtLeave i{position:absolute;left:0;top:0;bottom:0;width:100%;background:var(--muted)}
+@media (max-width:640px){.stage .sdFmt{padding:8px}.sdFmtBox{padding:10px 12px;gap:5px;border-radius:12px}.sdFmtIc{display:none}#sdFmtTxt{font-size:13px;line-height:1.35}.sdFmtBtns{margin-top:2px}}
+@media (prefers-reduced-motion: reduce){.stage .sdFmt,.sdFmtBox,.sdFmtBar i{transition:none}.sdFmtBar.unknown i{animation:none}}
+.cardInfo button.link{font-size:inherit}
 .seg.priv,.track .seg.priv{background:repeating-linear-gradient(135deg,#000 0 6px,#1c1f26 6px 12px);z-index:1}
 .legend .privSw{background:#000;border:1px solid var(--muted)}
 .kind.privacy_on{background:rgba(191,90,242,.28)}.kind.privacy_off{background:rgba(52,199,89,.2)}
@@ -337,6 +362,7 @@ html{overflow-x:clip}
 .sdTag{display:inline-block;font-size:12px;font-weight:600;padding:1px 7px;border-radius:6px;background:rgba(79,140,255,.14);color:var(--acc);white-space:nowrap}
 .sdTag.none{background:rgba(139,147,163,.16);color:var(--muted)}
 .sdTag.problem{background:rgba(255,69,58,.14);color:var(--bad)}
+.sdTag.unformatted,.sdTag.formatting{background:rgba(245,158,11,.16);color:#d18a06}
 .tileBody .sdTag{margin-top:5px}
 .pickRow .sdTag{margin-left:auto}
 
