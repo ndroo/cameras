@@ -133,7 +133,11 @@ if (D.canPause) {
 const sdFmt = $("#sdFmt"), sdFmtGo = $("#sdFmtGo"), sdFmtLater = $("#sdFmtLater"), sdFmtErr = $("#sdFmtErr"), sdFmtBar = $("#sdFmtBar"), sdFmtLeave = $("#sdFmtLeave");
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const sdSize = s => String(s || "").replace(/(\d)([KMGT]?B)$/, "$1 $2");       // "111.3GB" -> "111.3 GB"
-const SD_LATER = "sdFmtLater:" + D.camId;
+const SD_LATER = "sdFmtLater:" + D.camId, SD_FAILED = "sdFmtFailed:" + D.camId;
+const WEEK_MS = 7 * 86400000;
+// after a format that didn't work (a bad card), the box stops popping up on its own for a week; "Format it" still opens it
+const failedLately = () => { try { return Date.now() - (+localStorage.getItem(SD_FAILED) || 0) < WEEK_MS; } catch { return false; } };
+const noteFailed = on => { try { on ? localStorage.setItem(SD_FAILED, String(Date.now())) : localStorage.removeItem(SD_FAILED); } catch {} };
 let sdMode = null, sdWatch = null, sdTimer = 0, sdBusy = false, sdAt = 0, sdLeave = null;
 const cardMsg = () => S.sd && S.sd.state === "unformatted" ? "SD card not formatted" : S.sd && S.sd.state === "formatting" ? "SD card being formatted" : "";
 
@@ -171,10 +175,12 @@ function sdShow(mode, note) {
   if (mode === "ask") {
     $("#sdFmtTitle").textContent = "SD card not formatted";
     $("#sdFmtTxt").textContent = `${sd.total ? `This ${sdSize(sd.total)} card` : "This card"} has to be formatted before the camera can record to it. Formatting erases anything already on it.`;
-    sdFmtLater.textContent = "Not now";
+    sdFmtGo.textContent = "Format card"; sdFmtLater.textContent = "Not now";
   } else if (mode === "formatting") {
     $("#sdFmtTitle").textContent = "Formatting the SD card…";
-    $("#sdFmtTxt").textContent = sdWatch && sdWatch.slow ? "Still going. Check back in a few minutes." : "Takes about a minute. It carries on if you leave this page.";
+    const quiet = sdWatch && sdWatch.quiet >= 5;       // ~20 s without an answer: it may be restarting
+    $("#sdFmtTxt").textContent = sdWatch && sdWatch.slow ? (quiet ? "The camera still isn't answering. Check back in a few minutes." : "Still going. Check back in a few minutes.")
+      : quiet ? "The camera isn't answering right now (it may be restarting). Still checking…" : "Takes about a minute. It carries on if you leave this page.";
     const pct = sd.state === "formatting" ? sd.percent : null;
     sdFmtBar.classList.toggle("unknown", !pct);
     sdFmtBar.firstElementChild.style.width = pct ? pct + "%" : "";
@@ -211,20 +217,30 @@ function sdApply() {
   if (sdWatch) {                              // a format we started (or found running)
     const age = Date.now() - sdWatch.since;
     if (st === "formatting" || (st === "unformatted" && age < 30000)) {   // it can take a moment to start
-      if (age > 5 * 60000) { sdWatch.slow = true; }
       if (!sdWatch.hidden) sdShow("formatting");      // "Hide" keeps it out of the way until it's done
       return;
     }
     sdWatch = null;
-    if (st === "card") { sdShow("done"); return; }
-    if (st === "unformatted") { sdShow("ask", "The camera didn't format the card. Try again, or try another card."); return; }
-    if (st === "problem") { sdShow("ask", `The camera still can't use the card (${sd.status || "unknown problem"}). It likely needs replacing.`); sdFmtGo.hidden = true; return; }
+    if (st === "card") { noteFailed(false); sdShow("done"); return; }
+    if (st === "unformatted") {
+      noteFailed(true); sdShow("ask");
+      $("#sdFmtTitle").textContent = "Couldn't format the card";
+      $("#sdFmtTxt").textContent = "The camera tried, but the card still isn't formatted. Try again, or put in another card.";
+      sdFmtGo.textContent = "Try again"; return;
+    }
+    if (st === "problem") {
+      noteFailed(true); sdShow("ask");
+      $("#sdFmtTitle").textContent = "SD card not working";
+      $("#sdFmtTxt").textContent = `The camera can't use this card (${sd.status || "unknown problem"}). It likely needs replacing. Live view still works.`;
+      sdFmtGo.hidden = true; sdFmtLater.textContent = "OK"; return;
+    }
     sdClose(); return;                        // card taken out
   }
   if (st === "formatting") { sdWatch = { since: Date.now() - 30000 }; sdShow("formatting"); return; }
+  if (st === "card") noteFailed(false);
   if (st === "unformatted") {
     let later = false; try { later = sessionStorage.getItem(SD_LATER) === "1"; } catch {}
-    if (!later && sdMode !== "ask") sdShow("ask");
+    if (!later && !failedLately() && sdMode !== "ask") sdShow("ask");
     return;
   }
   if (sdMode === "ask") sdClose();            // formatted somewhere else meanwhile
@@ -232,10 +248,16 @@ function sdApply() {
 async function checkSd() {
   if (sdBusy) return;
   sdBusy = true; clearTimeout(sdTimer);
+  if (sdWatch && Date.now() - sdWatch.since > 5 * 60000) sdWatch.slow = true;    // stop watching after 5 minutes, answers or not
+  let answered = false;
   try {
     const r = await fetch(`/cam/${D.camId}/sd.json`);
-    if (r.ok) { S.sd = await r.json(); sdAt = Date.now(); sdApply(); }
+    if (r.ok) { S.sd = await r.json(); sdAt = Date.now(); answered = true; if (sdWatch) sdWatch.quiet = 0; sdApply(); }
   } catch {} finally { sdBusy = false; }
+  if (!answered && sdWatch) {
+    sdWatch.quiet = (sdWatch.quiet || 0) + 1;
+    if (!sdWatch.hidden && sdMode === "formatting") sdShow("formatting");
+  }
   const next = sdWatch ? (sdWatch.slow ? 0 : 4000) : (S.sd && S.sd.canFormat ? 90000 : 0);
   if (next) sdTimer = setTimeout(() => { if (document.visibilityState === "visible" || sdWatch) checkSd(); else sdTimer = 0; }, next);
 }
@@ -256,7 +278,7 @@ sdFmtGo.addEventListener("click", async () => {
     if (!r.ok || !j.ok) throw new Error(j.error || j.detail || "The camera didn't start formatting. Try again.");
     sdFormatStarted();
   } catch (e) { sdFmtErr.textContent = e.message; sdFmtErr.hidden = false; }
-  finally { sdFmtGo.disabled = false; sdFmtGo.textContent = "Format card"; }
+  finally { sdFmtGo.disabled = false; if (sdFmtGo.textContent === "Starting…") sdFmtGo.textContent = "Format card"; }
 });
 sdFmtLater.addEventListener("click", () => {
   if (sdMode === "ask") { try { sessionStorage.setItem(SD_LATER, "1"); } catch {} }
