@@ -125,13 +125,24 @@ def sd_info(cam):
     size = re.sub(r"(\d)([KMGT]?B)$", r"\1 \2", sd.get("total") or "?")    # "111.3GB" -> "111.3 GB"
     oldest = sd.get("oldest") or 0
     if not oldest:
-        return {"state": "card", "short": "SD card, no footage yet", "long": f"{size} SD card, no footage yet"}
+        return {"state": "card", "short": "SD card, no footage yet", "long": f"{size} SD card, no footage yet" + _recording_note(sd)}
     secs = max(0, time.time() - oldest)
     span = f"{int(secs // 86400)} day{'s' if secs >= 2 * 86400 else ''}" if secs >= 86400 else f"{max(1, int(secs // 3600))} h"
     since = datetime.fromtimestamp(oldest, TZ).strftime("%b %-d")
     return {"state": "card", "short": f"SD {span} back", "span": span, "size": size, "since": since,
-            "long": f"{size} SD card, footage back to {since} ({span})"
-                    + (", oldest footage is overwritten as it fills" if sd.get("loop") else "")}
+            "long": f"{size} SD card, footage back to {since} ({span})" + _recording_note(sd)}
+
+
+def _recording_note(sd):
+    overwrite = sd.get("overwrite", True if sd.get("loop") else None)     # older summaries only knew "overwriting now"
+    note = ""
+    if sd.get("always") is False:
+        note += ", not set to record all the time"
+    if overwrite is True:
+        note += ", oldest footage is overwritten as it fills"
+    elif overwrite is False:
+        note += ", stops recording when it's full"
+    return note
 
 
 tpl.env.filters["sd"] = sd_info
@@ -1979,21 +1990,55 @@ def sd_summary(info):
     if status in ("normal", "full", "insufficient"):
         total = info.get("video_total_space") if info.get("total_space") == "0B" else info.get("total_space")
         return {"state": "card", "status": status, "total": total, "free": info.get("free_space"),
+                # loop = a full card is overwriting now (hd_info loop_record_status), not the setting;
+                # refresh_sd adds the settings themselves (overwrite, always) when the camera reports them
                 "oldest": int(info.get("record_start_time") or 0), "loop": info.get("loop_record_status") == "1"}
     return {"state": "problem", "status": status}
 
 
+_recording_refused = {}       # camera id -> when it last refused the recording setup (don't ask again for a while)
+RECORDING_RETRY_SECS = 6 * 3600
+
+
+def ensure_recording(cam, plan, loop):
+    """Every camera records to its card all day, every day, and overwrites its oldest footage when the
+    card is full (how they were all set up in the Tapo app). One that's set differently (new, reset,
+    changed in the app) is put back here, on the regular card check. Returns what the card summary
+    shows: always = records all the time, overwrite = overwrites the oldest footage when full; each left
+    out when the camera didn't say."""
+    always, looping = tapo.records_all_the_time(plan), loop == "on"
+    fix_plan, fix_loop = plan is not None and not always, loop is not None and not looping
+    if (fix_plan or fix_loop) and time.time() - _recording_refused.get(cam["id"], 0) > RECORDING_RETRY_SECS:
+        try:
+            tapo.set_recording(cloud, cam["device_id"], all_day=fix_plan, loop=fix_loop)
+            log.info("recording setup %s: set %s (was plan=%s loop=%s)", cam["name"],
+                     " and ".join(x for x, f in (("record all the time", fix_plan), ("overwrite when full", fix_loop)) if f), plan, loop)
+            always, looping = always or fix_plan, looping or fix_loop
+        except Exception as e:
+            _recording_refused[cam["id"]] = time.time()
+            log.warning("recording setup %s: %s", cam["name"], e)
+    out = {}
+    if plan is not None:
+        out["always"] = always
+    if loop is not None:
+        out["overwrite"] = looping
+    return out
+
+
 def refresh_sd(cam):
-    """Ask the camera about its card (one control call) and keep a summary for the camera lists.
+    """Ask the camera about its card and recording settings (one control call), put the recording
+    settings right if needed, and keep a summary for the camera lists.
     Returns the summary, or None when the camera didn't answer."""
     try:
         try:
-            info = tapo.sd_status(cloud, cam["device_id"])
+            info, plan, loop = tapo.card_and_recording(cloud, cam["device_id"])
         except Exception as e:
             if "71114" not in str(e):
                 raise
-            info = None
+            info = plan = loop = None
         sd = sd_summary(info)
+        if sd["state"] == "card":          # a card it can record to (not mid-format, not broken)
+            sd.update(ensure_recording(cam, plan, loop))
         db.run("UPDATE cameras SET sd=?, sd_at=? WHERE id=?", json.dumps(sd), time.time(), cam["id"])
         # text admins once when a card goes bad (and once when it's fine again). A new card that
         # isn't formatted yet, or one being formatted, isn't bad: the camera page offers the format.
