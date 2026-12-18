@@ -144,7 +144,7 @@ function sdLine() {
     : sd.state === "unformatted" ? "The SD card isn't formatted yet, so the camera isn't recording to it."
     : sd.state === "formatting" ? "The SD card is being formatted. Recording starts when it's done."
     : sd.state === "problem" ? `The camera can't use its SD card (${sd.status || "unknown problem"}). It likely needs replacing.`
-    : `Card: ${sdSize(sd.total)}, ${sdSize(sd.free)} free${sd.loop ? ", oldest footage is overwritten as it fills" : ""}. Footage comes straight from the card, so playback takes a few seconds to start.`;
+    : `Card: ${sdSize(sd.total)}, ${sdSize(sd.free)} free${(sd.overwrite ?? sd.loop) ? ", oldest footage is overwritten as it fills" : sd.overwrite === false ? ", stops recording when it's full" : ""}. Footage comes straight from the card, so playback takes a few seconds to start.`;
   if (sd.state === "unformatted" && sd.canFormat) {
     const b = document.createElement("button"); b.type = "button"; b.className = "link"; b.textContent = "Format it";
     b.addEventListener("click", () => sdShow("ask"));
@@ -328,6 +328,9 @@ if (D.isAdmin) {
     presetSel.hidden = !ps.length || S.mode !== "live";
     presetSel.innerHTML = `<option value="">📍 Go to…</option>` + ps.map(p => `<option value="${p.id}">${p.name.replace(/</g, "&lt;")}</option>`).join("");
   }
+  // the recording settings the site keeps every camera on (it puts them back on its hourly card check)
+  const recNote = r => (r.always === false ? " · not recording all the time" : r.always ? " · records all the time" : "")
+    + (r.overwrite === false ? " · stops when full" : r.overwrite ? " · overwrites oldest footage when full" : "");
   function drawSettings() {
     const dd = $("#setDetect"); dd.innerHTML = "";
     for (const [k, v] of Object.entries(cfg.detect)) {
@@ -358,7 +361,7 @@ if (D.isAdmin) {
       const bad = sd.detect_status === "failed" || sd.rw_attr === "r";
       const size = sd.total_space === "0B" ? sd.video_total_space : sd.total_space;
       sdEl.innerHTML = bad ? `<span class="err">The camera can't use this card (${sd.detect_status === "failed" ? "unreadable" : "read-only"}, ${size}). It likely needs replacing.</span>`
-        : `${size}, ${sd.free_space} free · ${sd.status}${sd.loop_record_status === "1" ? " · overwrites oldest footage" : ""}`;
+        : `${size}, ${sd.free_space} free · ${sd.status}${recNote(cfg.recording || {})}`;
       fmt.hidden = false;
     }
   }

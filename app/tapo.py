@@ -484,11 +484,48 @@ def detections_of_day(cloud, device_id, day_start, day_end):
     return out
 
 
-def sd_status(cloud, device_id):
-    r = device_call(cloud, device_id, [{"method": "getSdCardStatus", "params": {"harddisk_manage": {"table": "hd_info"}}}])
-    info = _unwrap_list(r[0].get("result", {}).get("harddisk_manage", {}).get("hd_info")) if r else []
+def card_and_recording(cloud, device_id):
+    """The card's status plus the two recording settings, in one round trip: the record plan (when the
+    camera records to its card) and loop recording (overwrite the oldest footage when the card is full).
+    Returns (hd_info or None, record plan or None, "on"/"off" or None); None = the camera didn't say.
+    Note hd_info's loop_record_status is not the setting: it turns "1" once a full card starts overwriting."""
+    r = device_call(cloud, device_id, [
+        {"method": "getSdCardStatus", "params": {"harddisk_manage": {"table": "hd_info"}}},
+        {"method": "getRecordPlan", "params": {"record_plan": {"name": ["chn1_channel"]}}},
+        {"method": "getCircularRecordingConfig", "params": {"harddisk_manage": {"name": "harddisk"}}}], timeout=25)
+    get = lambda i, *ks: _dig(r[i].get("result", {}), *ks) if len(r) > i and not r[i].get("error_code") else None
+    info = _unwrap_list(get(0, "harddisk_manage", "hd_info"))
     log.info("sd status %s: %s", device_id[:8], json.dumps(info)[:400])
-    return info[0] if info else None
+    return (info[0] if info else None), get(1, "record_plan", "chn1_channel"), get(2, "harddisk_manage", "harddisk", "loop")
+
+
+WEEK = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+ALL_DAY = ["0000-2400:1"]          # one stretch, midnight to midnight; ":1" = record all the time (":2" = on motion only)
+
+
+def records_all_the_time(plan):
+    """True when the record plan is on and records continuously all day, every day."""
+    if not isinstance(plan, dict) or plan.get("enabled") != "on":
+        return False
+    try:
+        return all(json.loads(plan.get(d) or "[]") == ALL_DAY for d in WEEK)
+    except Exception:
+        return False
+
+
+def set_recording(cloud, device_id, all_day=False, loop=False):
+    """Set what's asked: record to the card all day every day, and/or overwrite the oldest footage when full."""
+    reqs = []
+    if all_day:
+        reqs.append({"method": "setRecordPlan", "params": {"record_plan": {"chn1_channel": {"enabled": "on", **{d: json.dumps(ALL_DAY) for d in WEEK}}}}})
+    if loop:
+        reqs.append({"method": "setCircularRecordingConfig", "params": {"harddisk_manage": {"harddisk": {"loop": "on"}}}})
+    if not reqs:
+        return
+    r = device_call(cloud, device_id, reqs, timeout=25)
+    bad = [x.get("error_code") for x in r if x.get("error_code")]
+    if bad or len(r) != len(reqs):
+        raise RuntimeError(f"camera refused: {bad or 'no answer'}")
 
 
 def ptz_supported(cloud, device_id):
@@ -574,6 +611,9 @@ def camera_settings(cloud, device_id, ptz=False):
              {"method": "getSdCardStatus", "params": {"harddisk_manage": {"table": ["hd_info"]}}}]
     if ptz:
         reqs.append({"method": "getPresetConfig", "params": {"preset": {"name": ["preset"]}}})
+    rec = len(reqs)
+    reqs += [{"method": "getRecordPlan", "params": {"record_plan": {"name": ["chn1_channel"]}}},
+             {"method": "getCircularRecordingConfig", "params": {"harddisk_manage": {"name": "harddisk"}}}]
     r = device_call(cloud, device_id, reqs, timeout=25)
     ok = lambda i: len(r) > i and not r[i].get("error_code")
     out = {"detect": {}}
@@ -591,6 +631,9 @@ def camera_settings(cloud, device_id, ptz=False):
         out["presets"] = [{"id": i, "name": nm} for i, nm in zip(p.get("id", []), p.get("name", []))]
     elif ptz:
         out["presets"] = []
+    # the recording settings themselves (hd_info's loop_record_status only says a full card is overwriting)
+    out["recording"] = {"always": records_all_the_time(r[rec]["result"].get("record_plan", {}).get("chn1_channel")) if ok(rec) else None,
+                        "overwrite": (_dig(r[rec + 1]["result"], "harddisk_manage", "harddisk", "loop") == "on") if ok(rec + 1) else None}
     return out
 
 
