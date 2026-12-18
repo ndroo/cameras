@@ -16,6 +16,20 @@
       <div><b>🔒 Privacy mode</b><span class="small" id="privTxt"></span>
         <button type="button" class="secondary small" id="privResume" hidden>Resume now</button></div>
     </div>
+    <div class="sdFmt" id="sdFmt" hidden role="dialog" aria-labelledby="sdFmtTitle" aria-describedby="sdFmtTxt">
+      <div class="sdFmtBox">
+        <div class="sdFmtIc" aria-hidden="true">💾</div>
+        <b id="sdFmtTitle">SD card not formatted</b>
+        <span class="small" id="sdFmtTxt"></span>
+        <div class="sdFmtBar" id="sdFmtBar" hidden><i></i></div>
+        <span class="err small" id="sdFmtErr" hidden></span>
+        <div class="sdFmtBtns">
+          <button type="button" class="small" id="sdFmtGo">Format card</button>
+          <button type="button" class="secondary small" id="sdFmtLater">Not now</button>
+        </div>
+        <div class="sdFmtLeave tiny" id="sdFmtLeave" hidden><i></i></div>
+      </div>
+    </div>
     <div class="ptz" id="ptz" hidden aria-label="Pan and tilt">
       <button type="button" data-dir="up" title="Tilt up">▲</button>
       <button type="button" data-dir="left" title="Pan left">◀</button>

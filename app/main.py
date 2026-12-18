@@ -107,7 +107,7 @@ tpl.env.filters["ymd"] = lambda ts: datetime.fromtimestamp(ts, TZ).strftime("%Y%
 
 def sd_info(cam):
     """What the SD card holds, for the camera lists: None until the first check, else
-    {state: card|none|problem, short, long}. short fits a tile, long is the hover/admin text."""
+    {state: card|none|problem|unformatted|formatting, short, long}. short fits a tile, long is the hover/admin text."""
     try:
         sd = json.loads(cam["sd"]) if cam["sd"] else None
     except Exception:
@@ -116,6 +116,10 @@ def sd_info(cam):
         return None
     if sd["state"] == "none":
         return {"state": "none", "short": "No SD card", "long": "No SD card, so nothing is recorded. Live view still works."}
+    if sd["state"] == "unformatted":
+        return {"state": "unformatted", "short": "SD card not formatted", "long": "The SD card isn't formatted yet, so nothing is recorded. Open the camera to format it."}
+    if sd["state"] == "formatting":
+        return {"state": "formatting", "short": "Formatting SD card", "long": "The SD card is being formatted. Recording starts when it's done."}
     if sd["state"] == "problem":
         return {"state": "problem", "short": "SD card problem", "long": f"SD card status: {sd.get('status') or 'unknown'}"}
     size = re.sub(r"(\d)([KMGT]?B)$", r"\1 \2", sd.get("total") or "?")    # "111.3GB" -> "111.3 GB"
@@ -654,9 +658,23 @@ async def cam_action(request: Request, cam_id: int, action: str = Form(...), kin
         log.warning("action %s on %s: %s", action, cam["name"], e)
         return JSONResponse({"ok": False, "error": f"The camera didn't do that ({e})."}, status_code=502)
     log.info("action %s on %s by %s: %s", action, cam["name"], me["name"], {k: v for k, v in kw.items() if v})
-    if action == "format":
-        db.run("UPDATE cameras SET sd_at=0 WHERE id=?", cam_id)       # re-check the card on the next health pass
+    if action == "format":          # show it as formatting right away; the next health pass re-checks the card
+        db.run("UPDATE cameras SET sd=?, sd_at=0 WHERE id=?", json.dumps({"state": "formatting", "percent": None}), cam_id)
     return {"ok": True}
+
+
+@app.get("/cam/{cam_id}/sd.json")
+async def cam_sd_get(request: Request, cam_id: int):
+    """The SD card's state, read live from the camera: the camera page asks when it opens, so a card
+    put in a minute ago (e.g. a new one that needs formatting) shows up without waiting for the hourly check."""
+    me = require(request)
+    if not db.can_view(me, cam_id):
+        raise HTTPException(404)
+    cam = db.one("SELECT * FROM cameras WHERE id=?", cam_id)
+    sd = await asyncio.get_event_loop().run_in_executor(None, refresh_sd, cam)
+    if sd is None:
+        raise HTTPException(502, "The camera didn't answer.")
+    return {**sd, "canFormat": bool(me["is_admin"])}
 
 
 @app.get("/cam/{cam_id}/image.json")
@@ -1278,11 +1296,6 @@ async def recordings_json(request: Request, cam_id: int, date: str = "", month: 
         events = [e for e in events if not db.in_privacy(wins, e["start"])]
         out = {"date": date, "clips": clips, "events": events, "dayStart": ds, "dayEnd": de,
                "privacy": [[int(a), int(min(b, time.time()))] for a, b in wins], "stale": stale}
-        if request.query_params.get("sd"):
-            try:
-                out["sd"] = await loop.run_in_executor(None, tapo.sd_status, cloud, cam["device_id"])
-            except Exception as e:
-                log.info("sd status cam%s: %s", cam_id, e)
         return out
     except Exception as e:
         raise HTTPException(503, str(e)[:200])
@@ -1946,9 +1959,33 @@ def check_camera(cam):
 SD_EVERY = int(os.environ.get("SD_EVERY", "3600"))    # how often each camera's SD card is looked at
 
 
+SD_UNFORMATTED = ("unformatted", "uninitialized")     # a new card the camera hasn't formatted yet
+_sd_alert_lock = threading.Lock()
+
+
+def sd_summary(info):
+    """The camera's hd_info boiled down for the camera lists and the camera page.
+    record_start_time is the oldest footage still on the card; percent is how far a format has got."""
+    status = (info or {}).get("status", "")
+    if not info or status in ("offline", "") or info.get("detect_status") == "offline":
+        return {"state": "none"}
+    if status in SD_UNFORMATTED or info.get("detect_status") in SD_UNFORMATTED:
+        return {"state": "unformatted", "total": info.get("total_space") if info.get("total_space") not in (None, "", "0B") else None}
+    if status == "formatting":
+        pct = str(info.get("percent") or "")
+        return {"state": "formatting", "percent": min(100, int(pct)) if pct.isdigit() else None}
+    if info.get("detect_status") == "failed" or info.get("rw_attr") == "r" or (status == "insufficient" and info.get("total_space") == "0B" and info.get("video_total_space") == "0B"):
+        return {"state": "problem", "status": "unreadable" if info.get("detect_status") == "failed" else ("read-only" if info.get("rw_attr") == "r" else status)}
+    if status in ("normal", "full", "insufficient"):
+        total = info.get("video_total_space") if info.get("total_space") == "0B" else info.get("total_space")
+        return {"state": "card", "status": status, "total": total, "free": info.get("free_space"),
+                "oldest": int(info.get("record_start_time") or 0), "loop": info.get("loop_record_status") == "1"}
+    return {"state": "problem", "status": status}
+
+
 def refresh_sd(cam):
     """Ask the camera about its card (one control call) and keep a summary for the camera lists.
-    record_start_time is the oldest footage still on the card."""
+    Returns the summary, or None when the camera didn't answer."""
     try:
         try:
             info = tapo.sd_status(cloud, cam["device_id"])
@@ -1956,32 +1993,26 @@ def refresh_sd(cam):
             if "71114" not in str(e):
                 raise
             info = None
-        status = (info or {}).get("status", "")
-        if not info or status in ("offline", "") or info.get("detect_status") == "offline":
-            sd = {"state": "none"}
-        elif info.get("detect_status") == "failed" or info.get("rw_attr") == "r" or (status == "insufficient" and info.get("total_space") == "0B" and info.get("video_total_space") == "0B"):
-            sd = {"state": "problem", "status": "unreadable" if info.get("detect_status") == "failed" else ("read-only" if info.get("rw_attr") == "r" else status)}
-        elif status in ("normal", "full", "insufficient"):
-            total = info.get("video_total_space") if info.get("total_space") == "0B" else info.get("total_space")
-            sd = {"state": "card", "status": status, "total": total, "free": info.get("free_space"),
-                  "oldest": int(info.get("record_start_time") or 0), "loop": info.get("loop_record_status") == "1"}
-        else:
-            sd = {"state": "problem", "status": status}
+        sd = sd_summary(info)
         db.run("UPDATE cameras SET sd=?, sd_at=? WHERE id=?", json.dumps(sd), time.time(), cam["id"])
-        # text admins once when a card goes bad (and once when it's fine again)
-        key, was = f"sdalert:{cam['id']}", db.kv_get(f"sdalert:{cam['id']}")
-        if sd["state"] == "problem" and was != "problem":
-            db.kv_set(key, "problem")
-            for p in _admins():
-                if p["phone"]:
-                    sms.send(p["phone"], f"{cam['name']}: the SD card is {sd.get('status') or 'not working'}, so it isn't recording. It likely needs replacing.", kind="sdcard", person_id=p["id"])
-        elif sd["state"] == "card" and was == "problem":
-            db.kv_set(key, "ok")
-            for p in _admins():
-                if p["phone"]:
-                    sms.send(p["phone"], f"{cam['name']}: the SD card is working again.", kind="sdcard", person_id=p["id"])
+        # text admins once when a card goes bad (and once when it's fine again). A new card that
+        # isn't formatted yet, or one being formatted, isn't bad: the camera page offers the format.
+        with _sd_alert_lock:          # the health loop and the camera page both get here
+            key, was = f"sdalert:{cam['id']}", db.kv_get(f"sdalert:{cam['id']}")
+            if sd["state"] == "problem" and was != "problem":
+                db.kv_set(key, "problem")
+                for p in _admins():
+                    if p["phone"]:
+                        sms.send(p["phone"], f"{cam['name']}: the SD card is {sd.get('status') or 'not working'}, so it isn't recording. It likely needs replacing.", kind="sdcard", person_id=p["id"])
+            elif sd["state"] == "card" and was == "problem":
+                db.kv_set(key, "ok")
+                for p in _admins():
+                    if p["phone"]:
+                        sms.send(p["phone"], f"{cam['name']}: the SD card is working again.", kind="sdcard", person_id=p["id"])
+        return sd
     except Exception as e:
         log.info("sd check %s: %s", cam["name"], e)
+        return None
 
 
 def _interleave_by_house(cams):
