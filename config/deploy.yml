@@ -19,6 +19,13 @@ proxy:
     - cameras.andrewmcgrath.info
     - test-cameras.andrewmcgrath.info
   app_port: 8000
+  logging:                # for the Traffic dashboard: which site a visitor came from, and their country
+    request_headers:
+      - Cache-Control
+      - Last-Modified
+      - User-Agent
+      - Referer
+      - CF-IPCountry
   healthcheck:
     path: /healthz
     interval: 3
