@@ -7,8 +7,9 @@ and grants its members some or all of that house's cameras plus the text alerts 
 has turned on (doorbell, tamper, offline/online).  Live video comes through the Tapo
 cloud relay into go2rtc (one exec pipe per camera) and is proxied to the browser.
 """
-import asyncio, hashlib, json, logging, os, random, re, secrets, shutil, socket, subprocess, sys, tempfile, threading, time, uuid
+import asyncio, hashlib, hmac, ipaddress, json, logging, os, random, re, secrets, shutil, socket, subprocess, sys, tempfile, threading, time, uuid
 from datetime import datetime
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 import httpx, websockets
@@ -16,6 +17,7 @@ from fastapi import FastAPI, Request, Form, WebSocket, WebSocketDisconnect, HTTP
 from fastapi.responses import HTMLResponse, RedirectResponse, Response, JSONResponse, FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.background import BackgroundTask
 
 from . import audio, db, garage, rtsp, sms, tapo
 
@@ -68,6 +70,31 @@ cloud = tapo.TapoCloud(os.environ.get("TPLINK_EMAIL", ""), os.environ.get("TPLIN
 mq: tapo.MqttSession = None
 
 app = FastAPI(docs_url=None, redoc_url=None)
+
+
+class _OwnPagesOnly:
+    """Changes (POST, PUT, ...) sent by a browser must come from this site's own pages. Browsers say where a
+    request comes from; a script sends neither header and is let through (it has no one's cookie to misuse).
+    Plain ASGI, so the live streams aren't wrapped in anything."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["method"] not in ("GET", "HEAD", "OPTIONS"):
+            h = Request(scope).headers
+            site, origin = h.get("sec-fetch-site"), h.get("origin")
+            if site:
+                ok = site in ("same-origin", "none")
+            else:                                  # older browsers send only Origin
+                ok = origin is None or urlsplit(origin).netloc.lower() == h.get("host", "").lower()
+            if not ok:
+                return await Response("Please do this from the Cameras site itself.", status_code=403, media_type="text/plain")(scope, receive, send)
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(_OwnPagesOnly)
+
+
 class _Static(StaticFiles):
     """Browsers revalidate every static file (a cheap 304 when unchanged). video-rtc.js
     is imported by video-stream.js without a ?v= tag, so heuristic caching kept an old
@@ -204,24 +231,38 @@ def _find_person(ident):
     return None, None, None
 
 
-def _locked(ident):
-    r = db.one("SELECT * FROM login_fails WHERE ident=?", ident)
-    return bool(r and r["until"] and r["until"] > time.time())
+# Limits on signing in: (how many, in how many seconds). A visitor's own limit is about half of the limit on
+# the person they're after, so one stranger runs out before they can shut anyone else out.
+TRIES_FROM = (10, 900)         # wrong codes and passcodes, per visitor
+KEYS_FROM = (8, 900)           # wrong device keys, per visitor; apart, so a TV with an old key can't use up its home's tries
+PASSCODES_FOR = (20, 900)      # wrong passcodes, per person
+CODES_FROM = (8, 3600)         # codes asked for, per visitor
+CODES_FOR = (16, 3600)         # codes asked for, per person
+CODE_TRIES = 5                 # wrong tries at one code
 
 
-def _fail(ident):
-    r = db.one("SELECT * FROM login_fails WHERE ident=?", ident)
-    n = (r["count"] if r else 0) + 1
-    until = time.time() + 900 if n >= 8 else None
-    db.run("INSERT INTO login_fails(ident,count,until) VALUES(?,?,?) ON CONFLICT(ident) DO UPDATE SET count=excluded.count, until=excluded.until", ident, 0 if until else n, until)
+def _visitor(request):
+    """Where a visitor connects from. Cloudflare sets CF-Connecting-IP itself; request.client comes from
+    X-Forwarded-For, which a visitor can fill in as they like. An IPv6 home has a whole /64 to itself."""
+    ip = request.headers.get("cf-connecting-ip") or (request.client.host if request.client else "?")
+    try:
+        a = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    return str(ipaddress.ip_network((a, 64), strict=False)) if a.version == 6 else ip
+
+
+def _safe_next(nxt):
+    """A same-site path to go on to after signing in ("//host" and "/\\host" would leave the site, and
+    browsers drop tabs and line breaks from an address)."""
+    return nxt if nxt.startswith("/") and not nxt.startswith("//") and not re.search(r"[\\\x00-\x1f]", nxt) else "/"
 
 
 def _start_session(request, person, next):
-    db.run("DELETE FROM login_fails WHERE ident IN (?,?)", person["phone"], person["email"] or "")
     tok = secrets.token_urlsafe(32)
     db.run("INSERT INTO sessions(token,person_id,created,last_seen,ua) VALUES(?,?,?,?,?)",
            tok, person["id"], time.time(), time.time(), request.headers.get("user-agent", "")[:200])
-    resp = RedirectResponse(next if next.startswith("/") else "/", status_code=303)
+    resp = RedirectResponse(_safe_next(next), status_code=303)
     resp.set_cookie("s", tok, max_age=365 * 86400, httponly=True, secure=SECURE_COOKIE, samesite="lax")
     return resp
 
@@ -229,8 +270,31 @@ def _start_session(request, person, next):
 @app.get("/login", response_class=HTMLResponse)
 def login_page(request: Request, next: str = "/", err: str = ""):
     if current_person(request):
-        return RedirectResponse(next or "/")
+        return RedirectResponse(_safe_next(next))
     return render(request, "login.html", next=next, err=err, ident="")
+
+
+# Nothing below says whether a number or email has access: someone who isn't set up gets the same pages,
+# the same limits and the same work done as someone who is.
+def _passcode_login(request, person, addr, passcode, next):
+    """(the signed-in response, None) or (None, what to say). A try counts before it's checked, so tries sent
+    at the same moment can't slip through, and is taken back when it's right."""
+    mine, theirs = "tries-from:" + _visitor(request), "passcodes-for:" + addr
+    if not db.count_try(mine, *TRIES_FROM) or not db.count_try(theirs, *PASSCODES_FOR):
+        return None, "Too many attempts. Try again in 15 minutes."
+    if not sms.check_passcode(passcode, person["passcode_hash"] if person else None):
+        return None, "Wrong passcode."
+    db.uncount_try(mine); db.uncount_try(theirs)
+    db.run("DELETE FROM otps WHERE phone=?", addr)
+    return _start_session(request, person, next), None
+
+
+def _send_code(person, channel, addr, code):
+    msg = f"Your camera login code is {code}. It expires in 10 minutes."
+    if channel == "sms":
+        sms.send(addr, msg, kind="otp", person_id=person["id"])
+    else:
+        sms.send_email(addr, f"Camera login code {code}", msg, kind="otp", person_id=person["id"])
 
 
 @app.post("/login", response_class=HTMLResponse)
@@ -238,52 +302,44 @@ def login_send(request: Request, ident: str = Form(...), next: str = Form("/"), 
     person, channel, addr = _find_person(ident)
     if not channel:
         return render(request, "login.html", next=next, err="Enter a mobile number or an email address.", ident=ident)
-    if not person:
-        return render(request, "login.html", next=next, ident=ident,
-                      err="That number or email isn't set up for camera access yet. Ask Andrew to add you.")
-    if _locked(addr):
-        return render(request, "login.html", next=next, ident=ident, err="Too many attempts. Try again in 15 minutes.")
     if passcode:
-        if sms.check_passcode(passcode, person["passcode_hash"]):
-            return _start_session(request, person, next)
-        _fail(addr)
-        return render(request, "login.html", next=next, ident=ident, err="Wrong passcode.")
-    recent = db.one("SELECT COUNT(*) n FROM otps WHERE phone=? AND created>?", addr, time.time() - 600)["n"]
-    if recent >= 4:
-        return render(request, "login.html", next=next, ident=ident, err="Too many codes sent. Try again in 10 minutes.")
+        resp, err = _passcode_login(request, person, addr, passcode, next)
+        return resp or render(request, "login.html", next=next, ident=ident, err=err)
+    if not db.count_try("codes-from:" + _visitor(request), *CODES_FROM) or not db.count_try("codes-for:" + addr, *CODES_FOR):
+        return render(request, "login.html", next=next, ident=ident, err="Too many codes sent. Try again in an hour.")
     code = f"{random.SystemRandom().randrange(0, 1000000):06d}"
-    db.run("DELETE FROM otps WHERE phone=? OR expires<?", addr, time.time())
-    db.run("INSERT INTO otps(phone,code,expires,created) VALUES(?,?,?,?)", addr, code, time.time() + 600, time.time())
-    msg = f"Your camera login code is {code}. It expires in 10 minutes."
-    if channel == "sms":
-        sms.send(addr, msg, kind="otp", person_id=person["id"])
-    else:
-        sms.send_email(addr, f"Camera login code {code}", msg, kind="otp", person_id=person["id"])
-    return render(request, "code.html", next=next, ident=addr, channel=channel, err="",
-                  has_passcode=bool(person["passcode_hash"]))
+    # The ticket goes in the page that asked, and the code only works along with it. Someone else asking for
+    # codes for this person, or guessing at them, can't use up or replace the one they're typing in.
+    ticket = secrets.token_urlsafe(16)
+    db.run("DELETE FROM otps WHERE expires<?", time.time())
+    db.run("INSERT INTO otps(phone,code,expires,created,ticket) VALUES(?,?,?,?,?)", addr, code, time.time() + 600, time.time(), ticket)
+    r = render(request, "code.html", next=next, ident=addr, channel=channel, err="", ticket=ticket)
+    if person:         # after the answer has gone out: sending takes a second or two
+        r.background = BackgroundTask(_send_code, person, channel, addr, code)
+    return r
 
 
 @app.post("/login/code", response_class=HTMLResponse)
-def login_code(request: Request, ident: str = Form(...), code: str = Form(""), passcode: str = Form(""), next: str = Form("/")):
+def login_code(request: Request, ident: str = Form(...), code: str = Form(""), passcode: str = Form(""),
+               next: str = Form("/"), ticket: str = Form("")):
     person, channel, addr = _find_person(ident)
-    if not person:
+    if not channel:
         return RedirectResponse("/login", status_code=303)
-    ctx = dict(next=next, ident=addr, channel=channel, has_passcode=bool(person["passcode_hash"]))
-    if _locked(addr):
-        return render(request, "code.html", err="Too many attempts. Try again in 15 minutes.", **ctx)
+    def again(err):
+        return render(request, "code.html", next=next, ident=addr, channel=channel, err=err, ticket=ticket)
     if passcode:
-        if sms.check_passcode(passcode, person["passcode_hash"]):
-            db.run("DELETE FROM otps WHERE phone=?", addr)
-            return _start_session(request, person, next)
-        _fail(addr)
-        return render(request, "code.html", err="Wrong passcode.", **ctx)
-    row = db.one("SELECT rowid, * FROM otps WHERE phone=? ORDER BY created DESC LIMIT 1", addr)
-    code = "".join(ch for ch in code if ch.isdigit())
-    if not row or row["expires"] < time.time() or row["attempts"] >= 5 or row["code"] != code:
-        if row:
-            db.run("UPDATE otps SET attempts=attempts+1 WHERE rowid=?", row["rowid"])
-        _fail(addr)
-        return render(request, "code.html", err="Wrong or expired code.", **ctx)
+        resp, err = _passcode_login(request, person, addr, passcode, next)
+        return resp or again(err)
+    mine = "tries-from:" + _visitor(request)
+    if not db.count_try(mine, *TRIES_FROM):
+        return again("Too many attempts. Try again in 15 minutes.")
+    db.run("UPDATE otps SET attempts=attempts+1 WHERE ticket=? AND phone=?", ticket, addr)
+    row = db.one("SELECT * FROM otps WHERE ticket=? AND phone=?", ticket, addr)
+    code = "".join(ch for ch in code if ch in "0123456789")
+    if (not row or row["expires"] < time.time() or row["attempts"] > CODE_TRIES or not hmac.compare_digest(row["code"], code)
+            or not person):
+        return again("Wrong or expired code.")
+    db.uncount_try(mine)
     db.run("DELETE FROM otps WHERE phone=?", addr)
     return _start_session(request, person, next)
 
@@ -406,11 +462,6 @@ def _key_hash(key):
     return hashlib.sha256(key.encode()).hexdigest()
 
 
-def _safe_next(nxt):
-    """A same-site path to go on to after signing in ("//host" and "/\\host" would leave the site)."""
-    return nxt if nxt.startswith("/") and not nxt.startswith(("//", "/\\")) else "/"
-
-
 @app.get("/device/login")
 def device_login(request: Request, next: str = "/"):
     """A device (a TV: Admin -> Devices) signs in with its key, sent as "Authorization: Bearer <key>"
@@ -418,13 +469,13 @@ def device_login(request: Request, next: str = "/"):
     next. A device sees every camera at every house and can't change anything."""
     auth = request.headers.get("authorization", "")
     key = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
-    ident = "key:" + (request.client.host if request.client else "?")
-    if _locked(ident):
+    ident = "keys-from:" + _visitor(request)
+    if not db.count_try(ident, *KEYS_FROM):
         raise HTTPException(429, "Too many tries. Wait 15 minutes.")
     dev = db.one("SELECT * FROM people WHERE is_device=1 AND key_hash=?", _key_hash(key)) if len(key) >= 20 else None
     if not dev:
-        _fail(ident)
         raise HTTPException(401, "That device key isn't valid. It may have been replaced or the device removed (Admin -> Devices).")
+    db.uncount_try(ident)
     nxt = _safe_next(next)
     me = current_person(request)
     if me and me["id"] == dev["id"]:      # already signed in on this screen: don't pile up sessions
@@ -432,7 +483,6 @@ def device_login(request: Request, next: str = "/"):
     # a device keeps its newest few sessions (one per screen it's on), not one per app launch
     db.run("DELETE FROM sessions WHERE person_id=? AND token NOT IN "
            "(SELECT token FROM sessions WHERE person_id=? ORDER BY created DESC LIMIT 2)", dev["id"], dev["id"])
-    db.run("DELETE FROM login_fails WHERE ident=?", ident)
     return _start_session(request, dev, nxt)
 
 
