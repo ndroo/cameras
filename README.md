@@ -64,6 +64,8 @@ PATH=$PWD/.venv/bin:$PATH sh bin/start.sh          # go2rtc on 127.0.0.1:1984, a
 .venv/bin/python -m app.seed                        # houses, camera import, Owners groups
 ```
 
+Tests: `.venv/bin/python -m unittest discover -s tests` (own throwaway database, sends nothing).
+
 `go2rtc` must be on PATH (or `GO2RTC_BIN`). Local-only login without SMS:
 `DEV_LOGIN=1` then open `/dev/login?phone=<admin phone>`.
 

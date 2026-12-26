@@ -62,6 +62,7 @@ MIGRATIONS = [
     "ALTER TABLE people ADD COLUMN view_all INTEGER DEFAULT 0",    # sees every camera, view-only (devices)
     "ALTER TABLE people ADD COLUMN key_hash TEXT",
     "CREATE UNIQUE INDEX IF NOT EXISTS people_key ON people(key_hash)",
+    "ALTER TABLE otps ADD COLUMN ticket TEXT",     # from the page that asked for the code; the code only works with it
 ]
 
 ALERT_KINDS = ("doorbell", "tamper", "offline", "motion")
@@ -123,6 +124,24 @@ def kv_get(k, default=None):
 
 def kv_set(k, v):
     run("INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", k, v)
+
+
+# ------------------------------------------------------------------ sign-in limits
+def count_try(key, limit, secs):
+    """Count one try. False once there have been `limit` of them in the `secs` since the first."""
+    now = time.time()
+    with _lock, conn() as c:
+        c.execute("DELETE FROM login_fails WHERE until<=?", (now,))
+        r = c.execute("SELECT count FROM login_fails WHERE ident=?", (key,)).fetchone()
+        if r and r["count"] >= limit:
+            return False
+        c.execute("INSERT INTO login_fails(ident,count,until) VALUES(?,1,?) ON CONFLICT(ident) DO UPDATE SET count=count+1", (key, now + secs))
+        return True
+
+
+def uncount_try(key):
+    """Take back a try that turned out right."""
+    run("UPDATE login_fails SET count=count-1 WHERE ident=? AND count>0", key)
 
 
 # ------------------------------------------------------------------ access helpers

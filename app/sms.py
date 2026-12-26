@@ -87,7 +87,9 @@ def hash_passcode(code):
 
 def check_passcode(code, stored):
     import hashlib, hmac, base64
-    if not stored or not code:
+    if not code:
         return False
-    raw = base64.b64decode(stored); salt, h = raw[:16], raw[16:]
-    return hmac.compare_digest(hashlib.pbkdf2_hmac("sha256", code.encode(), salt, 200_000), h)
+    # with no passcode to check against, do the same work anyway, so the time it takes doesn't tell
+    raw = base64.b64decode(stored) if stored else bytes(48); salt, h = raw[:16], raw[16:]
+    same = hmac.compare_digest(hashlib.pbkdf2_hmac("sha256", code.encode(), salt, 200_000), h)
+    return bool(stored) and same
