@@ -9,7 +9,7 @@ Tapo app is still used to configure cameras.
 - **Houses / cameras / people / groups** (Admin page). A *group* belongs to one house,
   has members, and grants either all of that house's cameras or a ticked subset, plus
   the text alerts it has turned on (doorbell, tamper, offline/back online, motion).
-  Admins see everything. Example: "Owners" at 180 Beatrice (Andrew + Jess, all cameras,
+  Admins see everything. Example: "Owners" at 180 Beatrice (Andrew, all cameras,
   offline alerts) and "Tenants" at 180 Beatrice (only the shared cameras, doorbell texts).
   Each member can switch off any of their group's texts (Account page, or the grid in
   the group's admin form).
