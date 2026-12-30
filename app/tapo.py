@@ -405,9 +405,14 @@ class NoCard(RuntimeError):
 _user_ids = {}
 
 
-def user_id(cloud, device_id):
-    """The camera's own id for this account, needed by the playback methods (differs per camera)."""
-    if device_id not in _user_ids:
+BAD_USER_ID = -71103     # USER_ID_INVALID: not a busy card, whatever it looks like
+
+
+def user_id(cloud, device_id, stale=None):
+    """The camera's own id for this account, needed by the playback methods (differs per camera).
+    The camera drops it whenever anything else asks for one (the Tapo app, a script) or it
+    restarts, so callers pass the id it just refused as `stale` to get a new one."""
+    if device_id not in _user_ids or _user_ids[device_id] == stale:
         r = device_call(cloud, device_id, [{"method": "getUserID", "params": {"system": {"get_user_id": "null"}}}])
         _user_ids[device_id] = int(r[0].get("result", {}).get("user_id", 0)) if r else 0
     return _user_ids[device_id]
@@ -417,16 +422,19 @@ def recordings_of_day(cloud, device_id, date):
     """Clips on one day (YYYYMMDD) as [{start, end, type}] in epoch seconds."""
     uid = user_id(cloud, device_id)
     res = {}
-    for attempt in range(4):   # the camera answers -71103 while its card is busy (e.g. a playback just ended)
+    for attempt in range(4):
         r = device_call(cloud, device_id, [{"method": "searchVideoOfDay", "params": {"playback": {"search_video_utility": {"channel": 0, "date": date, "end_index": 999, "id": uid, "start_index": 0}}}}])
         res = r[0] if r else {}
         if not res.get("error_code"):
             break
         if res["error_code"] == -71114:
             raise NoCard("no SD card")
-        time.sleep(1.5)
+        if res["error_code"] == BAD_USER_ID:
+            uid = user_id(cloud, device_id, stale=uid)
+        else:
+            time.sleep(1.5)
     if res.get("error_code"):
-        raise RuntimeError(f"the camera is busy (error {res['error_code']}), try again in a moment")
+        raise RuntimeError(f"the camera didn't list its footage (error {res['error_code']}), try again in a moment")
     clips = _unwrap_list(res.get("result", {}).get("playback", {}).get("search_video_results"))
     return [{"start": int(c["startTime"]), "end": int(c["endTime"]), "type": c.get("vedio_type")} for c in clips]
 
@@ -461,7 +469,7 @@ def describe_detection(d):
 def detections_of_day(cloud, device_id, day_start, day_end):
     """Detections (motion / person / ring ...) between two epoch times, newest last."""
     uid = user_id(cloud, device_id)
-    out = []; idx = 0
+    out = []; idx = 0; renewed = 0
     while True:
         r = device_call(cloud, device_id, [{"method": "searchDetectionList", "params": {"playback": {"search_detection_list": {
             "channel": 0, "start_time": int(day_start), "end_time": int(day_end), "start_index": idx, "end_index": idx + 199, "id": uid}}}}])
@@ -469,6 +477,9 @@ def detections_of_day(cloud, device_id, day_start, day_end):
         if res.get("error_code"):
             if res["error_code"] == -71114:   # no card / not supported
                 return []
+            if res["error_code"] == BAD_USER_ID and renewed < 3:
+                renewed += 1; uid = user_id(cloud, device_id, stale=uid)
+                continue
             raise RuntimeError(f"searchDetectionList error {res['error_code']}")
         pb = res.get("result", {}).get("playback", {})
         items = pb.get("search_detection_list", [])
@@ -720,7 +731,7 @@ def iter_recording(mq, device_id, term, start, end, mode="download", timeout=25,
     finally:
         # Tell the camera we're done, as the Tapo app does: without it the camera kept
         # the session open for this client after we hung up, and a few abandoned scrubs
-        # later it answered "busy" (-71103 / -52405) to everything from us.
+        # later it answered "busy" (-52405) to everything from us.
         # Wait (briefly) for the camera to confirm, like the app; in "playback" mode that
         # frees the card at once, while "download" keeps uploading the whole range anyway.
         if session:

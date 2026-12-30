@@ -103,7 +103,7 @@ How it works (`app/tapo.py`): camera API methods run through the cloud with the 
 thing service (`POST /v1/things/<deviceId>/services-sync`, serviceId `passthrough`,
 headers `Authorization: ut|<token>` and `app-cid: app:TP-Link_Tapo_Android:<uuid>`):
 `searchDateWithVideo` for days, `searchVideoOfDay` for clips (needs the camera's own
-`getUserID`; `-71103` means the card is busy, retried), `getSdCardStatus`. Playback
+`getUserID`; `-71103` means the camera has dropped that id, so ask for a new one), `getSdCardStatus`. Playback
 asks for a relay with `streamType: 1` and writes one JSON part into the client
 multipart body (`download` = as fast as the link allows, `playback` = real time);
 the camera answers with a session id and MPEG-TS parts, and a `stream_status finished`
