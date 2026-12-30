@@ -1253,6 +1253,58 @@ def _rtsp_open(cam_id):
     return tapo.iter_ts(sock), close
 
 
+# ------------------------------------------------------------------ recording to the big drive
+RECORD_DIR = os.environ.get("RECORD_DIR", "")
+RECORD_CAMS = [int(x) for x in os.environ.get("RECORD_CAMS", "").split(",") if x.strip()]
+RECORD_ALERT_SECS = 20 * 60
+_recorder = None
+
+
+def start_recorder():
+    global _recorder
+    if not (RECORD_DIR and RECORD_CAMS):
+        return
+    from . import recorder
+    _recorder = recorder.Recorder(RECORD_DIR, RECORD_CAMS,
+                                  lambda cid: f"rtsp://127.0.0.1:{RTSP_PORT}/{INTERNAL_SECRET}/{cid}", db.privacy_active)
+    _recorder.start()
+    threading.Thread(target=recorder_watch_loop, name="record-watch", daemon=True).start()
+
+
+def recorder_check():
+    """Text admins once when a camera stops being recorded, and once when it's back."""
+    for cid in RECORD_CAMS:
+        cam = db.one("SELECT * FROM cameras WHERE id=?", cid)
+        if not cam:
+            continue
+        key, was = f"recalert:{cid}", db.kv_get(f"recalert:{cid}")
+        silent = _recorder.silent_for(cid)
+        text = None
+        if silent > RECORD_ALERT_SECS and was != "problem":
+            db.kv_set(key, "problem"); text = f"{cam['name']}: nothing has been recorded to the server for {int(silent // 60)} minutes."
+        elif cid in _recorder.last_write and silent < 120 and was == "problem":
+            db.kv_set(key, "ok"); text = f"{cam['name']}: recording to the server again."
+        for p in _admins() if text else []:
+            if p["phone"]:
+                sms.send(p["phone"], text, kind="recording", person_id=p["id"])
+
+
+def recorder_watch_loop():
+    while True:
+        time.sleep(60)
+        try:
+            recorder_check()
+        except Exception as e:
+            log.warning("recorder check: %s", e)
+
+
+@app.on_event("shutdown")
+def stop_recorder():
+    if _recorder:
+        _recorder.stop()
+        time.sleep(2)           # let ffmpeg close its files
+
+
 # ------------------------------------------------------------------ recordings (SD card)
 MAX_CLIP_SECONDS = int(os.environ.get("MAX_CLIP_SECONDS", "900"))
 CLIP_CACHE_SECS = int(os.environ.get("CLIP_CACHE_SECS", str(6 * 3600)))
@@ -2660,6 +2712,7 @@ async def startup():
         from . import rtsp
         _rtsp = rtsp.Server(_rtsp_open, INTERNAL_SECRET, RTSP_PORT)
         _rtsp.start()
+        start_recorder()
     asyncio.create_task(_register_later())
 
 

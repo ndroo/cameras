@@ -1,0 +1,73 @@
+"""Recording to the big drive: python -m unittest discover -s tests"""
+import os, pathlib, tempfile, threading, time, unittest
+from unittest import mock
+from app import recorder
+
+
+class Tidy(unittest.TestCase):
+    def setUp(self):
+        self.root = pathlib.Path(tempfile.mkdtemp())
+        for day in ("2026-01-01", "2026-01-02"):
+            for cam in ("cam4", "cam5"):
+                (self.root / cam / day).mkdir(parents=True)
+                for i in range(20):
+                    (self.root / cam / day / f"{i:06d}.mp4").write_bytes(b"x")
+
+    def files(self):
+        return sorted(self.root.glob("cam*/*/*.mp4"))
+
+    def test_nothing_goes_while_there_is_room(self):
+        with mock.patch("shutil.disk_usage", return_value=mock.Mock(total=100, free=50)):
+            self.assertEqual(recorder.tidy(self.root), 0)
+        self.assertEqual(len(self.files()), 80)
+
+    def test_oldest_go_first_and_only_as_many_as_needed(self):
+        usage = lambda _: mock.Mock(total=1000, free=1000 - 900 - len(self.files()))       # 80 files: 98% full
+        with mock.patch("shutil.disk_usage", usage):
+            self.assertIn(recorder.tidy(self.root), (45, 46))                                # down to 93.5%
+        self.assertEqual({f.parent.name for f in self.files()}, {"2026-01-02"})
+        self.assertFalse((self.root / "cam4" / "2026-01-01").exists())
+
+    def test_newest_are_always_kept(self):
+        with mock.patch("shutil.disk_usage", return_value=mock.Mock(total=100, free=0)):
+            recorder.tidy(self.root)
+        self.assertEqual(len(self.files()), 20)
+
+
+class Recording(unittest.TestCase):
+    """With a stand-in for ffmpeg that writes into the day's folder."""
+    def setUp(self):
+        self.root = pathlib.Path(tempfile.mkdtemp()); self.private = False
+        script = 'd="$0/$(date -u +%Y-%m-%d)"; while :; do echo x >> "$d/000000.mp4"; sleep 0.2; done'
+        p = mock.patch.object(recorder, "ffmpeg_cmd", lambda url, folder: ["sh", "-c", script, folder])
+        p.start(); self.addCleanup(p.stop)
+        self.rec = recorder.Recorder(self.root, [4], lambda c: "", lambda c: self.private)
+        self.addCleanup(self.rec.stop)
+
+    def run_for(self, secs):
+        t = threading.Thread(target=self.rec._keep_recording, args=(4,), daemon=True); t.start(); time.sleep(secs); return t
+
+    def size(self):
+        return sum(f.stat().st_size for f in self.root.glob("cam4/*/*.mp4"))
+
+    def test_no_marker_no_recording(self):
+        self.run_for(1.5)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_records_then_stops_for_privacy(self):
+        (self.root / recorder.MARKER).touch()
+        self.run_for(2.5)
+        self.assertGreater(self.size(), 0); self.assertLess(self.rec.silent_for(4), 3)
+        self.private = True; time.sleep(2.5)
+        before = self.size(); time.sleep(1)
+        self.assertEqual(self.size(), before)
+
+    def test_restarts_when_stalled(self):
+        (self.root / recorder.MARKER).touch()
+        with mock.patch.object(recorder, "STALLED_SECS", 1), mock.patch.object(recorder, "ffmpeg_cmd", lambda u, f: ["sleep", "60"]):
+            t0 = time.time(); self.rec._record(4)
+        self.assertLess(time.time() - t0, 6)
+
+
+if __name__ == "__main__":
+    unittest.main()
