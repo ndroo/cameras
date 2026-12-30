@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.background import BackgroundTask
 
-from . import audio, db, garage, rtsp, sms, tapo
+from . import audio, db, garage, rtsp, saved, sms, tapo
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
 log = logging.getLogger("app")
@@ -1289,6 +1289,20 @@ def recorder_check():
                 sms.send(p["phone"], text, kind="recording", person_id=p["id"])
 
 
+def _with_saved(cam_id, clips, a, b):
+    """The card's clips with the server's own recordings put over them: the server's wherever it has footage (quick, and it
+    outlives a dead card), the card's for the rest."""
+    if cam_id not in RECORD_CAMS or not RECORD_DIR:
+        return clips
+    span = [min([a] + [c["start"] for c in clips]), max([b] + [c["end"] for c in clips])]
+    ours = saved.runs(RECORD_DIR, cam_id, *span)
+    rest = _minus_windows(clips, [(c["start"], c["end"]) for c in ours])
+    # a few seconds missing between two of ours (an update, a reconnect) isn't worth waking the card for
+    rest = [c for c in rest if c["end"] - c["start"] >= 20 or not any(abs(c["start"] - o["end"]) <= 1 or abs(o["start"] - c["end"]) <= 1 for o in ours)]
+    ours = [{**c, "start": max(c["start"], a), "end": min(c["end"], b)} for c in ours if c["end"] > a and c["start"] < b]
+    return sorted(rest + ours, key=lambda c: c["start"])
+
+
 def recorder_watch_loop():
     while True:
         time.sleep(60)
@@ -1378,7 +1392,14 @@ async def recordings_json(request: Request, cam_id: int, date: str = "", month: 
     loop = asyncio.get_event_loop()
     try:
         if month:
-            return {"dates": await loop.run_in_executor(None, _month_dates, cam, month)}
+            ours = {d for d in saved.days(RECORD_DIR, cam_id, TZ) if d[:6] == month} if RECORD_DIR and cam_id in RECORD_CAMS else set()
+            try:
+                dates = await loop.run_in_executor(None, _month_dates, cam, month)
+            except Exception:
+                if not ours:
+                    raise
+                dates = []
+            return {"dates": sorted(ours | set(dates))}
         ds, de = _day_bounds(date)
         cached = db.one("SELECT * FROM clip_cache WHERE camera_id=? AND date=?", cam_id, date)
         stale = False
@@ -1389,8 +1410,13 @@ async def recordings_json(request: Request, cam_id: int, date: str = "", month: 
             try:
                 clips = await loop.run_in_executor(None, _clips_for_day, cam, date, ds)
             except tapo.NoCard:
-                return {"date": date, "clips": [], "events": [], "dayStart": ds, "dayEnd": de, "privacy": [], "nocard": True}
+                ours = _with_saved(cam_id, [], ds, de)
+                if not ours:
+                    return {"date": date, "clips": [], "events": [], "dayStart": ds, "dayEnd": de, "privacy": [], "nocard": True}
+                clips, events = [], []
             except Exception as e:
+                if not cached and _with_saved(cam_id, [], ds, de):
+                    cached = {"clips": "[]", "events": "[]", "at": time.time()}      # the card won't answer, but we have our own
                 if not cached:
                     raise
                 # card busy (a download, someone else's playback): show what we knew rather than nothing
@@ -1405,7 +1431,7 @@ async def recordings_json(request: Request, cam_id: int, date: str = "", month: 
                 db.run("INSERT INTO clip_cache(camera_id,date,clips,events,at) VALUES(?,?,?,?,?) ON CONFLICT(camera_id,date) DO UPDATE SET "
                        "clips=excluded.clips, events=excluded.events, at=excluded.at", cam_id, date, json.dumps(clips), json.dumps(events), time.time())
         wins = db.privacy_windows(cam_id, ds, de)
-        clips = _minus_windows(clips, wins)
+        clips = _minus_windows(await loop.run_in_executor(None, _with_saved, cam_id, clips, ds, de), wins)
         events = [e for e in events if not db.in_privacy(wins, e["start"])]
         out = {"date": date, "clips": clips, "events": events, "dayStart": ds, "dayEnd": de,
                "privacy": [[int(a), int(min(b, time.time()))] for a, b in wins], "stale": stale}
@@ -1429,6 +1455,10 @@ async def clip_mp4(request: Request, cam_id: int, start: int, end: int, download
             raise HTTPException(403, "That time was in privacy mode.")
         end = min(end, int(ws_))
     cam = db.one("SELECT * FROM cameras WHERE id=?", cam_id)
+    if RECORD_DIR and cam_id in RECORD_CAMS:
+        ours = await asyncio.get_event_loop().run_in_executor(None, saved.run_end, RECORD_DIR, cam_id, start, end)
+        if ours and (not download or ours >= end - 1):
+            return await _saved_clip(cam, start, ours, download, speed)
     mine = {"person": me["id"], "ff": None, "at": time.time(), "done": threading.Event()}
     with _playback_guard:
         cur = _playback.get(cam_id)
@@ -1503,11 +1533,33 @@ async def clip_mp4(request: Request, cam_id: int, start: int, end: int, download
             except Exception: pass
             release()
 
+    return StreamingResponse(body(), media_type="video/mp4", headers=_clip_headers(cam, start, download))
+
+
+def _clip_headers(cam, start, download):
     name = f"{cam['name']}-{datetime.fromtimestamp(start, TZ).strftime('%Y%m%d-%H%M%S')}.mp4".replace(" ", "_")
     headers = {"Cache-Control": "no-store"}
     if download:
         headers["Content-Disposition"] = f'attachment; filename="{name}"'
-    return StreamingResponse(body(), media_type="video/mp4", headers=headers)
+    return headers
+
+
+async def _saved_clip(cam, start, end, download, speed):
+    """Footage from the server's own drive: any number of people at once, and the camera isn't involved."""
+    loop = asyncio.get_event_loop()
+    ff = await loop.run_in_executor(None, lambda: saved.start_ffmpeg(
+        RECORD_DIR, cam["id"], start, end, ["-flush_packets", "1", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1"],
+        pace=None if download else max(1.0, min(speed, 16)) * 1.5))
+
+    async def body():
+        try:
+            while data := await loop.run_in_executor(_live_pool, ff.stdout.read1, 65536):
+                yield data
+        finally:
+            ff.kill()
+            await loop.run_in_executor(None, ff.wait)
+            ff.stdout.close()
+    return StreamingResponse(body(), media_type="video/mp4", headers={**_clip_headers(cam, start, download), "X-Footage-From": "server"})
 
 
 # ------------------------------------------------------------------ downloads (saved on the server, then fetched)
@@ -1547,7 +1599,7 @@ def _dl_capacity():
 def _job_view(j):
     return {k: j[k] for k in ("id", "cam_id", "cam_name", "start", "end", "state", "pct", "bytes", "error", "created", "ready_at", "gaps")} | {
         "size": j.get("size"), "expires": (j["ready_at"] + DL_KEEP) if j.get("ready_at") else None, "url": f"/downloads/{j['id']}/file" if j["state"] == "ready" else None,
-        "note": j.get("note", ""), "started": j.get("started_at"),
+        "note": j.get("note", ""), "server": j.get("server", False), "started": j.get("started_at"),
         # sending = the browser is fetching the file right now; fetched = it has had all of it
         "sending": j.get("sending", 0) > 0, "fetched": bool(j.get("fetched_at"))}
 
@@ -1599,7 +1651,41 @@ def _job_pieces(j):
         t = min(j["end"], t + DL_PIECE)
 
 
+def _run_saved_job(j):
+    """A download the server has all of: joined from its own files in seconds, with the camera left alone."""
+    j["state"] = "saving"; j["at"] = j["started_at"] = time.time()
+    path, ff = os.path.join(DL_DIR, f"{j['id']}.mp4"), None
+    try:
+        ff = saved.start_ffmpeg(RECORD_DIR, j["cam_id"], j["start"], j["end"], ["-movflags", "+faststart", "-f", "mp4", "-y", path])
+        while ff.poll() is None:
+            if _dl_free() < DL_RESERVE // 2:
+                j["error"] = "The server ran low on disk space, so the download was stopped."; j["cancel"].set()
+            if j["cancel"].is_set():
+                raise RuntimeError(j["error"] or "Cancelled.")
+            try: j["bytes"] = os.path.getsize(path)
+            except OSError: pass
+            j["pct"] = min(99, int(100 * j["bytes"] / max(1, j["estimate"])))
+            time.sleep(0.3)
+        if ff.returncode != 0 or not os.path.exists(path):
+            raise RuntimeError("Couldn't put the video file together.")
+        j["size"] = j["bytes"] = os.path.getsize(path); j["pct"] = 100
+        j["ready_at"] = time.time(); j["state"] = "ready"
+        log.info("download %s ready from the server's drive: cam%s %s-%s, %d bytes", j["id"], j["cam_id"], j["start"], j["end"], j["size"])
+    except Exception as e:
+        if ff and ff.poll() is None:
+            ff.kill(); ff.wait()
+        j["state"] = "cancelled" if (j["cancel"].is_set() and not j["error"]) else "failed"
+        j["error"] = j["error"] or str(e)[:200]; j["ended_at"] = time.time()
+        log.info("download %s %s: %s", j["id"], j["state"], e)
+        try: os.remove(path)
+        except OSError: pass
+    finally:
+        _dl_kick()
+
+
 def _run_job(j):
+    if j.get("server"):
+        return _run_saved_job(j)
     j["state"] = "saving"; j["at"] = j["started_at"] = time.time()
     me = {"person": j["person"], "ff": None, "at": time.time(), "done": threading.Event(), "job": j}
     # take the card: wait for (and end) any playback in progress on this camera
@@ -1720,9 +1806,12 @@ async def download_create(request: Request, cam_id: int, start: int = Form(...),
             return JSONResponse({"ok": False, "error": "You already have 3 downloads saving. Wait for one to finish."}, status_code=429)
     # which parts of the range have footage (from the cached day lists, else ask the card)
     loop = asyncio.get_event_loop()
-    clips = []
+    # all of it on the server (bar the odd second between files)? Then the card isn't needed
+    ours = await loop.run_in_executor(None, _with_saved, cam_id, [], start, end)
+    server = sum(c["end"] - c["start"] for c in ours) >= (end - start) - 2 - len(ours)
+    clips = ours if server else []
     d = datetime.fromtimestamp(start, TZ).date()
-    while d <= datetime.fromtimestamp(end, TZ).date():
+    while not server and d <= datetime.fromtimestamp(end, TZ).date():
         key = d.strftime("%Y%m%d")
         row = db.one("SELECT clips, at FROM clip_cache WHERE camera_id=? AND date=?", cam_id, key)
         ds, de = _day_bounds(key)
@@ -1737,6 +1826,8 @@ async def download_create(request: Request, cam_id: int, start: int = Form(...),
                 clips.append({"start": max(start, ds), "end": min(end, de)})     # unknown: just ask for all of it
         d += __import__("datetime").timedelta(days=1)
     clips = [c for c in clips if c["end"] > start and c["start"] < end]
+    if not server and ours and sum(min(end, c["end"]) - max(start, c["start"]) for c in clips) <= sum(c["end"] - c["start"] for c in ours):
+        server, clips = True, ours           # the card has no more of it than we do
     if not clips:
         return JSONResponse({"ok": False, "error": "There's no footage on the card in that stretch."}, status_code=400)
     secs = sum(min(end, c["end"]) - max(start, c["start"]) for c in clips)
@@ -1747,7 +1838,7 @@ async def download_create(request: Request, cam_id: int, start: int = Form(...),
         return JSONResponse({"ok": False, "error": f"Not enough room on the server for that much footage right now. Up to about {mins} minutes fits; pick a shorter stretch or wait for other downloads to clear.",
                              "capacity": max(0, int(room / DL_BYTES_PER_SEC))}, status_code=507)
     jid = secrets.token_urlsafe(9)
-    j = {"id": jid, "cam_id": cam_id, "cam_name": cam["name"], "person": me["id"], "start": start, "end": end, "clips": clips,
+    j = {"id": jid, "cam_id": cam_id, "cam_name": cam["name"], "person": me["id"], "server": server, "start": start, "end": end, "clips": clips,
          "state": "queued", "pct": 0, "bytes": 0, "estimate": estimate, "error": "", "note": "", "created": time.time(),
          "ready_at": None, "done_secs": 0, "gaps": 0, "cancel": threading.Event(), "at": time.time()}
     with _jobs_lock:

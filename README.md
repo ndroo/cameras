@@ -77,6 +77,9 @@ The drive is a 2.7 TB disk (VM 130's `scsi1`, inside a 3 TB cap on midas's 8 TB 
 mounted at `/srv/apps/cameras/video`. The oldest files go once it's 94% full. Nothing is recorded without the marker
 file `.recordings-drive` on it, or while a camera is in privacy mode. Admins get a text after 20 minutes of nothing.
 
+The timeline puts the server's footage over the card's (`app/saved.py`, `_with_saved` in `app/main.py`): playback and
+downloads come from the server wherever it has the footage, and from the SD card for the rest.
+
 ## Deploy (Fly.io, app `cameras-andrewmcgrath`, region yyz, volume `cameras_data`)
 
 ```
