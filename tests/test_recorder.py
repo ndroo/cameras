@@ -1,7 +1,7 @@
 """Recording to the big drive: python -m unittest discover -s tests"""
 import os, pathlib, tempfile, threading, time, unittest
 from unittest import mock
-from app import recorder
+from app import recorder, tapo
 
 
 class Tidy(unittest.TestCase):
@@ -67,6 +67,21 @@ class Recording(unittest.TestCase):
         with mock.patch.object(recorder, "STALLED_SECS", 1), mock.patch.object(recorder, "ffmpeg_cmd", lambda u, f: ["sleep", "60"]):
             t0 = time.time(); self.rec._record(4)
         self.assertLess(time.time() - t0, 6)
+
+
+class Heartbeat(unittest.TestCase):
+    def test_sent_while_video_arrives(self):
+        now = [0]
+        def parts(*_):                      # a piece of video every 10 seconds
+            for _ in range(5):
+                now[0] += 10
+                yield {"content-type": "video/mp2t", "x-session-id": "7"}, b"v"
+        sock = mock.Mock()
+        with mock.patch.object(tapo, "iter_parts", parts), mock.patch.object(tapo.time, "monotonic", lambda: now[0]):
+            self.assertEqual(list(tapo.iter_ts(sock)), [b"v"] * 5)
+        self.assertEqual(sock.sendall.call_count, 2)
+        sent = sock.sendall.call_args[0][0]
+        self.assertIn(b'"event_type":"heartbeat"', sent); self.assertIn(b"X-Session-Id: 7", sent)
 
 
 if __name__ == "__main__":

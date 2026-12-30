@@ -348,8 +348,18 @@ def iter_parts(sock, timeout=20):
             buf += c
 
 
+HEARTBEAT_SECS = 20
+
+
 def iter_ts(sock, timeout=20):
+    """Live video. Without a heartbeat the camera hangs up after 120 s ("get_lack_heart_beat"). Sent from here,
+    between parts, because video never stops arriving and one thread must own the TLS socket."""
+    session, beat = None, time.monotonic()
     for hdr, body in iter_parts(sock, timeout):
+        session = session or hdr.get("x-session-id")
+        if time.monotonic() - beat >= HEARTBEAT_SECS:
+            beat = time.monotonic()
+            sock.sendall(_client_part({"type": "notification", "params": {"event_type": "heartbeat"}}, session))
         if hdr.get("content-type", "").startswith("video/mp2t"):
             yield body
 

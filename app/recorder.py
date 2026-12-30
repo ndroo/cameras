@@ -106,7 +106,7 @@ class Recorder:
                     log.warning("not recording cam%s: the drive isn't at %s", cid, self.root); wait = 60
                 else:
                     self._record(cid)
-                    wait = 5 if time.time() - began > 120 else min(wait * 2, 60)
+                    wait = 1 if time.time() - began > 100 else min(wait * 2, 60)
             except Exception as e:
                 log.warning("cam%s: %s", cid, e); wait = 60
             self.stopping.wait(wait)
