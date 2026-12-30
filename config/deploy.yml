@@ -51,6 +51,8 @@ env:
     BASE_URL: "https://cameras.andrewmcgrath.info"
     HEALTH_INTERVAL: "600"
     TZ_NAME: "America/Toronto"
+    RECORD_DIR: "/video"
+    RECORD_CAMS: "4"       # camera ids recorded all day to the 8 TB drive: 4 = Strachan Front. 152 Strachan Ave only.
   secret:
     - ADMIN_EMAIL
     - ADMIN_NAME
@@ -77,5 +79,6 @@ env:
 
 volumes:
   - /srv/apps/cameras/data:/data
+  - /srv/apps/cameras/video:/video   # 2.7 TB disk on midas's 8 TB drive (app/recorder.py)
 
 retain_containers: 5   # keep the last 5 versions for instant rollback

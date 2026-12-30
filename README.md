@@ -69,6 +69,14 @@ Tests: `.venv/bin/python -m unittest discover -s tests` (own throwaway database,
 `go2rtc` must be on PATH (or `GO2RTC_BIN`). Local-only login without SMS:
 `DEV_LOGIN=1` then open `/dev/login?phone=<admin phone>`.
 
+## Recording to the server
+
+`RECORD_CAMS` (camera ids) are recorded all day to `RECORD_DIR`, in one-minute files:
+`cam<id>/<UTC day>/<UTC HHMMSS>.mp4`. Only the cameras at 152 Strachan Ave: the other houses are on slow internet.
+The drive is a 2.7 TB disk (VM 130's `scsi1`, inside a 3 TB cap on midas's 8 TB drive, left out of the VM backups),
+mounted at `/srv/apps/cameras/video`. The oldest files go once it's 94% full. Nothing is recorded without the marker
+file `.recordings-drive` on it, or while a camera is in privacy mode. Admins get a text after 20 minutes of nothing.
+
 ## Deploy (Fly.io, app `cameras-andrewmcgrath`, region yyz, volume `cameras_data`)
 
 ```
