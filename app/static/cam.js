@@ -575,7 +575,7 @@ function setURL() {
   if (S.mode === "play") q.set("at", Math.round(S.t));
   history.replaceState(null, "", `/cam/${D.camId}?${q}`);
 }
-function myJobOn(cam) { return DL.jobs.find(j => j.cam_id === cam && j.state === "saving"); }
+function myJobOn(cam) { return DL.jobs.find(j => j.cam_id === cam && j.state === "saving" && !j.server); }
 const BUSY_MSG = "Recordings can't play on this camera while it copies your download";
 
 function play(t) {
@@ -583,7 +583,7 @@ function play(t) {
   const n = covered(t) ? t : nextCovered(t);
   if (n === null) { status.textContent = "No footage after that time in this range."; S.t = t; draw(); return; }
   const c = covered(n); t = n;
-  const job = myJobOn(D.camId);
+  const job = c.src !== "server" && myJobOn(D.camId);
   if (job) { status.textContent = `${BUSY_MSG} (${job.pct}% done).`; S.t = t; draw(); return; }
   S.mode = "play"; S.t = t; S.segStart = t; S.segEnd = Math.min(c.end, t + D.maxClip); S.playing = false;
   stopLive(); live.style.display = "none"; clip.hidden = false; privOverlay.hidden = true; showPtz(); showSeek();
@@ -592,7 +592,7 @@ function play(t) {
   clip.play().catch(() => { if (!clip.muted) { clip.muted = true; clip.play().catch(() => {}); } });   // no tap yet on this page: start muted
   speed.hidden = false;
   modeBtn.classList.remove("live"); modeTxt.innerHTML = '<span class="wideOnly">Go live</span><span class="narrowOnly">Live</span>'; label.hidden = false; label.textContent = fmtTs(t);
-  poster.style.opacity = "0"; showHint("Fetching from the camera's card…"); status.textContent = "";
+  poster.style.opacity = "0"; showHint(c.src === "server" ? "Loading…" : "Fetching from the camera's card…"); status.textContent = "";
   keepInView(t); setURL(); layout(); draw();
 }
 // skip within what's already loaded when we can; otherwise ask the card again from there
@@ -943,7 +943,7 @@ function drawCut() {
     // too long for one file, or more than the server's disk can hold right now (it saves the whole file
     // before you get it): don't offer what it will refuse, offer the longest stretch from the same start that works
     const tooLong = len > D.maxDownload, tooBig = room != null && secs > room;
-    if (!secs) { go.hidden = true; note.textContent = "There's no footage on the card in that stretch."; }
+    if (!secs) { go.hidden = true; note.textContent = "There's no footage in that stretch."; }
     else if (S.privacy.some(([ps, pe]) => ps < hi && pe > lo)) { go.hidden = true; note.textContent = "That stretch includes privacy-mode time, which can't be downloaded."; }
     else if (tooBig && room < 60) { go.hidden = true; note.textContent = "The server has no room for more footage right now. Try again once your other downloads have finished."; }
     else if (tooLong || tooBig) { go.hidden = true;
@@ -951,7 +951,8 @@ function drawCut() {
       note.textContent = tooBig ? `That's ${fmtDur(secs)} of footage, but the server only has room for about ${fmtDur(room)} at a time right now. Shorten it, or download it in parts.`
         : `That's ${fmtDur(len)}. Downloads are up to ${fmtDur(D.maxDownload)} each, so shorten it or download it in parts.`; }
     else { go.textContent = `⬇ Download · ${fmtDur(secs)} · about ${fmtMB(size)}`;
-      note.textContent = `The camera hands footage over at about playing speed, so this can take up to ${fmtDur(Math.max(60, secs))} to get ready. It then downloads by itself.`; }
+      note.textContent = S.clips.filter(c => c.end > lo && c.start < hi).every(c => c.src === "server") ? "This is saved on the server, so it's ready in moments."
+        : `The camera hands footage over at about playing speed, so this can take up to ${fmtDur(Math.max(60, secs))} to get ready. It then downloads by itself.`; }
   }
   draw();
 }
@@ -993,7 +994,7 @@ async function startDownload(lo, hi, btn, fromSel) {
     }
     DL.started(j.job);                          // the tray opens and takes it from here
     if (fromSel && cut.a === lo && cut.b === hi) setCut(false);   // not a stretch picked since (a detection's ⬇ leaves it alone)
-    if (S.mode === "play") { goLive(); status.textContent = BUSY_MSG + ", so this is back on live."; } else status.textContent = "";
+    if (S.mode === "play" && !j.job.server) { goLive(); status.textContent = BUSY_MSG + ", so this is back on live."; } else status.textContent = "";
   } catch (e) { const note = $("#cutNote"); if (!fromSel || cutPanel.hidden) status.textContent = e.message; else { note.textContent = e.message; note.className = "small err"; } }
   finally { if (btn) btn.disabled = false; }
 }
