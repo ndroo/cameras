@@ -1040,7 +1040,7 @@ async function fetchDay(key, seq) {
     if (seq !== loadSeq) return null;
     if (r.ok) return r.json();
     const msg = (await r.json().catch(() => ({}))).detail || String(r.status);
-    if (/busy|71103|52405/.test(msg) && attempt < 4) { setBusy(true, `Camera busy, retrying… (${attempt + 1})`); await new Promise(res => setTimeout(res, 4000)); continue; }
+    if (/busy|52405|didn't list/.test(msg) && attempt < 4) { setBusy(true, `Camera busy, retrying… (${attempt + 1})`); await new Promise(res => setTimeout(res, 4000)); continue; }
     throw new Error(msg);
   }
 }
@@ -1085,7 +1085,7 @@ async function load(at) {
   S.loaded = true; setBusy(false);
   const days = new Set(S.clips.map(c => keyOf(c.start))).size;
   $("#rangeTitle").innerHTML = RANGES[S.range] ? `<b>Last ${S.range === "24h" ? "24 hours" : S.range === "7d" ? "7 days" : "30 days"}</b> <span class="muted small">${S.clips.length ? `footage on ${days} day${days > 1 ? "s" : ""}, back to ${new Date(S.clips[0].start * 1000).toLocaleDateString("en-CA", { timeZone: TZ, weekday: "short", month: "short", day: "numeric" })}, ${fmtT(S.clips[0].start)}` : ""}</span>` : "";
-  if (stale) status.textContent = `The card is busy, so this shows the footage list from ${fmtT(stale)}.`;
+  if (stale) status.textContent = `Couldn't read the card just now, so this shows the footage list from ${fmtT(stale)}.`;
   else if (failed) status.textContent = `Couldn't read ${failed} day${failed > 1 ? "s" : ""} from the card; try again in a moment.`;
   if (!at && S.mode !== "live") { S.t = S.from; }
   if (S.date.slice(0, 6) !== S.month) await loadMonth(S.date.slice(0, 6)); else drawCal();
