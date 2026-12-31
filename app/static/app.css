@@ -627,3 +627,5 @@ body.tv .wallTile .stage img.mjpeg{position:absolute;inset:0;width:100%;height:1
 .tvSoloBar .snd,.tvSoloBar .state:not(:empty){padding:5px 12px;border-radius:999px;background:rgba(0,0,0,.6);color:#fff;font-size:14px;font-weight:600}
 .tvSoloBar .snd.off{color:rgba(255,255,255,.75)}
 .tvSoloHint{position:absolute;right:22px;bottom:16px;z-index:2;padding:5px 12px;border-radius:999px;background:rgba(0,0,0,.5);color:rgba(255,255,255,.75);font-size:13px}
+/* footage saved on the server (loads quickly), against the SD card's blue */
+.track .segs .seg.saved,.mini .seg.saved,.legend .savedSw{background:#14b8a6}

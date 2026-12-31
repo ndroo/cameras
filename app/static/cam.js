@@ -784,9 +784,10 @@ function draw() {
   const segs = track.querySelector(".segs"); segs.innerHTML = "";
   const px = span / Math.max(1, track.clientWidth);              // seconds per pixel: merge slivers closer than that
   let run = null;
-  const flush = () => { if (!run) return; const d = document.createElement("div"); d.className = "seg"; d.style.left = X(run[0]); d.style.width = `max(1px, ${W(run[0], run[1])})`; segs.appendChild(d); run = null; };
+  const flush = () => { if (!run) return; const d = document.createElement("div"); d.className = "seg" + (run[2] ? " saved" : ""); d.style.left = X(run[0]); d.style.width = `max(1px, ${W(run[0], run[1])})`; segs.appendChild(d); run = null; };
   for (const c of S.clips) { const s = Math.max(a, c.start), e = Math.min(b, c.end); if (e <= s) continue;
-    if (run && s - run[1] <= px * 2) run[1] = Math.max(run[1], e); else { flush(); run = [s, e]; } }
+    const saved = c.src === "server";
+    if (run && run[2] === saved && s - run[1] <= px * 2) run[1] = Math.max(run[1], e); else { flush(); run = [s, e, saved]; } }
   flush();
   for (const [ps, pe0] of S.privacy) { const pe = S.priv && pe0 >= nowT - 120 ? Math.max(pe0, nowT) : pe0, s = Math.max(a, ps), e = Math.min(b, pe); if (e <= s) continue;
     const d = document.createElement("div"); d.className = "seg priv"; d.title = `privacy mode ${fmtT(ps)} – ${fmtT(pe)}`; d.style.left = X(s); d.style.width = W(s, e); segs.appendChild(d); }
@@ -835,7 +836,9 @@ function draw() {
 }
 function drawLegend() {
   const kinds = new Map(); for (const e of S.events) { const [c, n] = kindOf(e); const k = kinds.get(n) || { c, n: 0 }; k.n++; kinds.set(n, k); }
-  const L = $("#legend"); L.innerHTML = `<span><i style="background:rgba(79,140,255,.55)"></i>footage</span>`;
+  const L = $("#legend"); saved = S.clips.some(c => c.src === "server"), card = S.clips.some(c => c.src !== "server");
+  L.innerHTML = (saved ? `<span title="Saved on the server: starts quickly"><i class="savedSw"></i>on the server (fast)</span>` : "")
+    + (card || !saved ? `<span${saved ? ' title="Has to come off the camera, so it can be slow"' : ""}><i style="background:rgba(79,140,255,.55)"></i>${saved ? "on the SD card (slower)" : "footage"}</span>` : "");
   for (const [n, k] of kinds) {
     const b = document.createElement("button"); b.type = "button"; b.className = "lk" + (hiddenKinds.has(n) ? " off" : ""); b.title = hiddenKinds.has(n) ? `Show ${n}` : `Hide ${n}`;
     b.innerHTML = `<i style="background:${k.c}"></i>${n} <span class="muted">${k.n}</span>`;
@@ -849,7 +852,7 @@ function drawMini() {
   mini.hidden = !view; if (!view) return;
   const full = S.to - S.from, X = t => ((t - S.from) / full * 100) + "%";
   const segs = mini.querySelector(".segs"); segs.innerHTML = "";
-  for (const c of S.clips) { const d = document.createElement("div"); d.className = "seg"; d.style.left = X(c.start); d.style.width = `max(1px, ${((c.end - c.start) / full * 100)}%)`; segs.appendChild(d); }
+  for (const c of S.clips) { const d = document.createElement("div"); d.className = "seg" + (c.src === "server" ? " saved" : ""); d.style.left = X(c.start); d.style.width = `max(1px, ${((c.end - c.start) / full * 100)}%)`; segs.appendChild(d); }
   const w = mini.querySelector(".win"); w.style.left = X(view[0]); w.style.width = ((view[1] - view[0]) / full * 100) + "%";
 }
 { let on = false; const go = ev => { const r = mini.getBoundingClientRect(), t = S.from + (S.to - S.from) * Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)), sp = view[1] - view[0]; setView(t - sp / 2, t + sp / 2); };
