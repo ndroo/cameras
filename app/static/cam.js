@@ -836,7 +836,7 @@ function draw() {
 }
 function drawLegend() {
   const kinds = new Map(); for (const e of S.events) { const [c, n] = kindOf(e); const k = kinds.get(n) || { c, n: 0 }; k.n++; kinds.set(n, k); }
-  const L = $("#legend"); saved = S.clips.some(c => c.src === "server"), card = S.clips.some(c => c.src !== "server");
+  const L = $("#legend"), saved = S.clips.some(c => c.src === "server"), card = S.clips.some(c => c.src !== "server");
   L.innerHTML = (saved ? `<span title="Saved on the server: starts quickly"><i class="savedSw"></i>on the server (fast)</span>` : "")
     + (card || !saved ? `<span${saved ? ' title="Has to come off the camera, so it can be slow"' : ""}><i style="background:rgba(79,140,255,.55)"></i>${saved ? "on the SD card (slower)" : "footage"}</span>` : "");
   for (const [n, k] of kinds) {
