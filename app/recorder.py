@@ -1,4 +1,4 @@
-"""Records live feeds to the big drive, all day, for the cameras named in RECORD_CAMS.
+"""Records live feeds to the big drive, all day: every camera whose house has "save to the server" on (Admin, Houses).
 
 One ffmpeg per camera reads this app's own RTSP feed (app/rtsp.py) and writes one-minute files:
     RECORD_DIR/cam<id>/<UTC day>/<UTC HHMMSS>.mp4
@@ -14,6 +14,7 @@ log = logging.getLogger("recorder")
 MARKER = ".recordings-drive"
 FULL = 0.94             # delete the oldest files above this share of the drive
 STALLED_SECS = 60       # nothing written for this long: start again
+SYNC_SECS = 10          # how often to look for cameras added or taken off
 KEEP_NEWEST = 10        # per camera, whatever the drive says
 
 
@@ -52,27 +53,50 @@ def tidy(root, full=FULL):
 
 
 class Recorder:
-    def __init__(self, root, cam_ids, url_for, is_private):
-        self.root, self.cam_ids, self.url_for, self.is_private = pathlib.Path(root), list(cam_ids), url_for, is_private
+    def __init__(self, root, wanted, url_for, is_private):
+        """wanted() returns the ids of the cameras to record; it's asked again every few seconds."""
+        self.root, self.wanted, self.url_for, self.is_private = pathlib.Path(root), wanted, url_for, is_private
+        self.cam_ids = set(wanted())
         self.last_write = {}            # cam id -> when its newest file last grew
-        self.started = time.time()
+        self.since, self.threads = {}, {}   # cam id -> when we began recording it, and the thread doing it
         self.stopping = threading.Event()
 
     def ready(self):
         return (self.root / MARKER).is_file()
 
     def start(self):
-        for cid in self.cam_ids:
-            threading.Thread(target=self._keep_recording, args=(cid,), name=f"record-cam{cid}", daemon=True).start()
+        self.sync()
+        threading.Thread(target=self._keep_synced, name="record-sync", daemon=True).start()
         threading.Thread(target=self._keep_tidy, name="record-tidy", daemon=True).start()
-        log.info("recording cameras %s to %s", self.cam_ids, self.root)
+        log.info("recording cameras %s to %s", sorted(self.cam_ids), self.root)
+
+    def sync(self):
+        """Start on cameras that are new to the list; the threads of those taken off it stop by themselves."""
+        self.cam_ids = set(self.wanted())
+        for cid in self.cam_ids:
+            t = self.threads.get(cid)
+            if t and t.is_alive():
+                continue
+            self.last_write.pop(cid, None); self.since[cid] = time.time()
+            self.threads[cid] = threading.Thread(target=self._keep_recording, args=(cid,), name=f"record-cam{cid}", daemon=True)
+            self.threads[cid].start()
+
+    def _keep_synced(self):
+        while not self.stopping.wait(SYNC_SECS):
+            try:
+                before = self.cam_ids
+                self.sync()
+                if self.cam_ids != before:
+                    log.info("now recording cameras %s", sorted(self.cam_ids))
+            except Exception as e:
+                log.warning("camera list: %s", e)
 
     def stop(self):
         self.stopping.set()
 
     def silent_for(self, cid):
         """Seconds since this camera last had anything written."""
-        return time.time() - self.last_write.get(cid, self.started)
+        return time.time() - self.last_write.get(cid, self.since.get(cid, time.time()))
 
     def _keep_tidy(self):
         while not self.stopping.wait(300):
@@ -96,7 +120,7 @@ class Recorder:
 
     def _keep_recording(self, cid):
         wait = 5
-        while not self.stopping.is_set():
+        while cid in self.cam_ids and not self.stopping.is_set():
             began = time.time()
             try:
                 if self.is_private(cid):
@@ -106,6 +130,8 @@ class Recorder:
                     log.warning("not recording cam%s: the drive isn't at %s", cid, self.root); wait = 60
                 else:
                     self._record(cid)
+                    if cid not in self.cam_ids:
+                        return          # turned off: no pause, so it starts at once if turned back on
                     wait = 1 if time.time() - began > 100 else min(wait * 2, 60)
             except Exception as e:
                 log.warning("cam%s: %s", cid, e); wait = 60
@@ -121,6 +147,8 @@ class Recorder:
             while p.poll() is None:
                 if self.stopping.wait(1):
                     why = "shutting down"; break
+                if cid not in self.cam_ids:
+                    why = "turned off"; break
                 if self.is_private(cid):
                     why = "privacy mode"; break
                 if _utc_day() != day:

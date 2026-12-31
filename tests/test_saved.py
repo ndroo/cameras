@@ -31,7 +31,7 @@ class Saved(unittest.TestCase):
             self.save(T0 + s)
         pid = db.run("INSERT INTO people(name,phone,is_admin,created) VALUES('Owner','+14165550100',1,?)", time.time())
         db.run("INSERT INTO cameras(id,device_id,name,enabled) VALUES(4,'dev4','Front',1)")
-        for obj, name, val in ((main, "RECORD_DIR", self.root), (main, "RECORD_CAMS", [4]), (main, "current_person", lambda r: db.one("SELECT * FROM people WHERE id=?", pid)),
+        for obj, name, val in ((main, "RECORD_DIR", self.root), (main, "current_person", lambda r: db.one("SELECT * FROM people WHERE id=?", pid)),
                                (main.tapo, "detections_of_day", lambda *a: [])):
             p = mock.patch.object(obj, name, val); p.start(); self.addCleanup(p.stop)
         self.web = TestClient(main.app, base_url="https://cameras.test", follow_redirects=False)
@@ -59,8 +59,25 @@ class Saved(unittest.TestCase):
         self.card(none); self.assertEqual(self.day(), [(0, 40, "server"), (70, 80, "server")])
 
     def test_other_cameras_unchanged(self):
-        with mock.patch.object(main, "RECORD_CAMS", [9]):
-            self.card([{"start": T0, "end": T0 + 60, "type": 1}]); self.assertEqual(self.day(), [(0, 60, None)])
+        shutil.rmtree(pathlib.Path(self.root, "cam4"))      # never recorded here
+        self.card([{"start": T0, "end": T0 + 60, "type": 1}]); self.assertEqual(self.day(), [(0, 60, None)])
+
+    def test_new_cameras_record_by_default(self):
+        self.assertEqual(main.record_cams(), [])            # no house yet
+        self.web.post("/admin/house", data={"name": "New place"}); self.web.post("/admin/house", data={"name": "Slow place"})
+        new, slow = (db.one("SELECT * FROM houses WHERE name=?", n)["id"] for n in ("New place", "Slow place"))
+        self.web.post("/admin/house", data={"id": slow, "name": "Slow place"})          # its box unticked
+        db.run("INSERT INTO cameras(id,device_id,name,enabled,house_id) VALUES(6,'dev6','Slow',1,?)", slow)
+        db.run("INSERT INTO cameras(id,device_id,name,enabled,house_id) VALUES(7,'dev7','Off',0,?)", new)
+        db.run("UPDATE cameras SET house_id=? WHERE id=4", new)
+        self.assertEqual(main.record_cams(), [4])
+        self.web.post("/admin/house", data={"id": slow, "name": "Slow place", "record": 1})
+        self.assertEqual(main.record_cams(), [4, 6])
+        page = self.web.get("/admin"); self.assertEqual(page.status_code, 200); self.assertIn("save to the server", page.text)
+
+    def test_a_removed_cameras_number_is_not_used_again(self):
+        pathlib.Path(self.root, "cam12").mkdir()
+        self.assertEqual(main._new_camera_id(), 13)
 
     def test_privacy_is_cut_out(self):
         self.card([])

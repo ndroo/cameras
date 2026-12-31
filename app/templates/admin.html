@@ -41,6 +41,7 @@
   <form method="post" action="/admin/house" class="line" data-ajax>
     <input type="hidden" name="id" value="{{ h.id }}">
     <input name="name" value="{{ h.name }}"> <input name="sort" type="number" value="{{ h.sort }}" class="tiny" title="order">
+    <label class="chk" title="Records every camera here to the server all day, as well as to its SD card. Leave off where the internet is slow."><input type="checkbox" name="record" value="1" {% if h.record %}checked{% endif %}>save to the server</label>
     <button class="secondary small">Save</button> <button class="danger small" name="delete" value="1" onclick="return confirm('Delete this house? Its groups go too.')">Delete</button>
   </form>
   {% endfor %}
@@ -49,7 +50,7 @@
 
 <section class="card" id="cameras">
   <h2>Cameras</h2>
-  <form method="post" action="/admin/import" class="line"><button class="small" data-busy="Asking Tapo…">Import cameras from the Tapo account</button> <span class="muted small">finds any camera or doorbell on the account that isn't here yet</span></form>
+  <form method="post" action="/admin/import" class="line"><button class="small" data-busy="Asking Tapo…">Import cameras from the Tapo account</button> <span class="muted small">finds any camera or doorbell on the account that isn't here yet. Pick its house and Save, and it starts saving to the server if that house does.</span></form>
   <table class="tbl">
     <tr><th>Name</th><th>House</th><th>Orientation</th><th>Order</th><th>On</th><th>Status</th><th>SD card</th><th></th></tr>
     {% for c in cams %}

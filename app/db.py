@@ -62,6 +62,7 @@ MIGRATIONS = [
     "ALTER TABLE people ADD COLUMN view_all INTEGER DEFAULT 0",    # sees every camera, view-only (devices)
     "ALTER TABLE people ADD COLUMN key_hash TEXT",
     "CREATE UNIQUE INDEX IF NOT EXISTS people_key ON people(key_hash)",
+    "ALTER TABLE houses ADD COLUMN record INTEGER DEFAULT 1",      # save its cameras to the server's drive, all day
     "ALTER TABLE otps ADD COLUMN ticket TEXT",     # from the page that asked for the code; the code only works with it
 ]
 
@@ -98,6 +99,10 @@ def conn():
             if not _conn.execute("SELECT 1 FROM kv WHERE k='ptz:reprobe1'").fetchone():
                 _conn.execute("UPDATE cameras SET ptz=NULL WHERE ptz=0")
                 _conn.execute("INSERT INTO kv(k,v) VALUES('ptz:reprobe1','1')")
+            # One-time: 180 Beatrice is on slow internet, so its cameras stay on their own cards.
+            if not _conn.execute("SELECT 1 FROM kv WHERE k='record:init1'").fetchone():
+                _conn.execute("UPDATE houses SET record=0 WHERE name='180 Beatrice'")
+                _conn.execute("INSERT INTO kv(k,v) VALUES('record:init1','1')")
     return _conn
 
 
