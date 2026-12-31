@@ -52,7 +52,7 @@ env:
     HEALTH_INTERVAL: "600"
     TZ_NAME: "America/Toronto"
     RECORD_DIR: "/video"
-    RECORD_CAMS: "1,4,5,6,7,8"       # camera ids recorded all day to the 8 TB drive: every camera at 152 Strachan Ave, and no other property (slow internet there)
+    RECORD_CAMS: "1,4,5,6,7,8,12,13,14,15,16,17,18,19"       # camera ids recorded all day to the 8 TB drive: 152 Strachan Ave (1,4-8) and the cottage (12-19, fast internet). Not 180 Beatrice: slow internet there
   secret:
     - ADMIN_EMAIL
     - ADMIN_NAME
