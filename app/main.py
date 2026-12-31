@@ -1255,17 +1255,21 @@ def _rtsp_open(cam_id):
 
 # ------------------------------------------------------------------ recording to the big drive
 RECORD_DIR = os.environ.get("RECORD_DIR", "")
-RECORD_CAMS = [int(x) for x in os.environ.get("RECORD_CAMS", "").split(",") if x.strip()]
 RECORD_ALERT_SECS = 20 * 60
 _recorder = None
 
 
+def record_cams():
+    """Every camera that's on and filed under a house that saves to the server (houses do unless switched off)."""
+    return [r["id"] for r in db.q("SELECT c.id FROM cameras c JOIN houses h ON h.id=c.house_id WHERE c.enabled=1 AND h.record=1 ORDER BY c.id")]
+
+
 def start_recorder():
     global _recorder
-    if not (RECORD_DIR and RECORD_CAMS):
+    if not RECORD_DIR:
         return
     from . import recorder
-    _recorder = recorder.Recorder(RECORD_DIR, RECORD_CAMS,
+    _recorder = recorder.Recorder(RECORD_DIR, record_cams,
                                   lambda cid: f"rtsp://127.0.0.1:{RTSP_PORT}/{INTERNAL_SECRET}/{cid}", db.privacy_active)
     _recorder.start()
     threading.Thread(target=recorder_watch_loop, name="record-watch", daemon=True).start()
@@ -1273,7 +1277,7 @@ def start_recorder():
 
 def recorder_check():
     """Text admins once when a camera stops being recorded, and once when it's back."""
-    for cid in RECORD_CAMS:
+    for cid in record_cams():
         cam = db.one("SELECT * FROM cameras WHERE id=?", cid)
         if not cam:
             continue
@@ -1292,7 +1296,7 @@ def recorder_check():
 def _with_saved(cam_id, clips, a, b):
     """The card's clips with the server's own recordings put over them: the server's wherever it has footage (quick, and it
     outlives a dead card), the card's for the rest."""
-    if cam_id not in RECORD_CAMS or not RECORD_DIR:
+    if not RECORD_DIR:
         return clips
     span = [min([a] + [c["start"] for c in clips]), max([b] + [c["end"] for c in clips])]
     ours = saved.runs(RECORD_DIR, cam_id, *span)
@@ -1392,7 +1396,7 @@ async def recordings_json(request: Request, cam_id: int, date: str = "", month: 
     loop = asyncio.get_event_loop()
     try:
         if month:
-            ours = {d for d in saved.days(RECORD_DIR, cam_id, TZ) if d[:6] == month} if RECORD_DIR and cam_id in RECORD_CAMS else set()
+            ours = {d for d in saved.days(RECORD_DIR, cam_id, TZ) if d[:6] == month} if RECORD_DIR else set()
             try:
                 dates = await loop.run_in_executor(None, _month_dates, cam, month)
             except Exception:
@@ -1455,7 +1459,7 @@ async def clip_mp4(request: Request, cam_id: int, start: int, end: int, download
             raise HTTPException(403, "That time was in privacy mode.")
         end = min(end, int(ws_))
     cam = db.one("SELECT * FROM cameras WHERE id=?", cam_id)
-    if RECORD_DIR and cam_id in RECORD_CAMS:
+    if RECORD_DIR:
         ours = await asyncio.get_event_loop().run_in_executor(None, saved.run_end, RECORD_DIR, cam_id, start, end)
         if ours and (not download or ours >= end - 1):
             return await _saved_clip(cam, start, ours, download, speed)
@@ -2575,16 +2579,24 @@ def admin(request: Request, msg: str = ""):
 
 
 @app.post("/admin/house")
-def admin_house(request: Request, name: str = Form(...), sort: int = Form(0), id: int = Form(0), delete: str = Form("")):
+def admin_house(request: Request, name: str = Form(...), sort: int = Form(0), id: int = Form(0), record: int = Form(0), delete: str = Form("")):
     require(request, admin=True)
     if id and delete:
         db.run("DELETE FROM houses WHERE id=?", id)
     elif id:
-        db.run("UPDATE houses SET name=?, sort=? WHERE id=?", name.strip(), sort, id)
+        db.run("UPDATE houses SET name=?, sort=?, record=? WHERE id=?", name.strip(), sort, 1 if record else 0, id)
     else:
         slug = "".join(ch if ch.isalnum() else "-" for ch in name.strip().lower()).strip("-")
         db.run("INSERT INTO houses(name,slug,sort) VALUES(?,?,?)", name.strip(), slug, sort)
     return RedirectResponse("/admin", status_code=303)
+
+
+def _new_camera_id():
+    """Never a removed camera's number again: its footage may still be on the server, under that number."""
+    used = [r["id"] for r in db.q("SELECT id FROM cameras")]
+    if RECORD_DIR and os.path.isdir(RECORD_DIR):
+        used += [int(n[3:]) for n in os.listdir(RECORD_DIR) if n.startswith("cam") and n[3:].isdigit()]
+    return max(used, default=0) + 1
 
 
 @app.post("/admin/import")
@@ -2604,8 +2616,8 @@ async def admin_import(request: Request):
         except Exception:
             alias = d.get("alias") or d.get("deviceName") or "Camera"
         if not db.one("SELECT id FROM cameras WHERE device_id=?", d["deviceId"]):
-            db.run("INSERT INTO cameras(device_id,name,model,device_type,enabled) VALUES(?,?,?,?,1)",
-                   d["deviceId"], alias, d.get("deviceModel"), d.get("deviceType"))
+            db.run("INSERT INTO cameras(id,device_id,name,model,device_type,enabled) VALUES(?,?,?,?,?,1)",
+                   _new_camera_id(), d["deviceId"], alias, d.get("deviceModel"), d.get("deviceType"))
             n += 1
     if n and mq:
         mq.reconnect(f"{n} new camera(s) imported")

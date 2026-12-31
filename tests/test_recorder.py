@@ -37,11 +37,11 @@ class Tidy(unittest.TestCase):
 class Recording(unittest.TestCase):
     """With a stand-in for ffmpeg that writes into the day's folder."""
     def setUp(self):
-        self.root = pathlib.Path(tempfile.mkdtemp()); self.private = False
+        self.root = pathlib.Path(tempfile.mkdtemp()); self.private = False; self.wanted = [4]
         script = 'd="$0/$(date -u +%Y-%m-%d)"; while :; do echo x >> "$d/000000.mp4"; sleep 0.2; done'
         p = mock.patch.object(recorder, "ffmpeg_cmd", lambda url, folder: ["sh", "-c", script, folder])
         p.start(); self.addCleanup(p.stop)
-        self.rec = recorder.Recorder(self.root, [4], lambda c: "", lambda c: self.private)
+        self.rec = recorder.Recorder(self.root, lambda: self.wanted, lambda c: "", lambda c: self.private)
         self.addCleanup(self.rec.stop)
 
     def run_for(self, secs):
@@ -61,6 +61,17 @@ class Recording(unittest.TestCase):
         self.private = True; time.sleep(2.5)
         before = self.size(); time.sleep(1)
         self.assertEqual(self.size(), before)
+
+    def test_follows_the_list_of_cameras(self):
+        (self.root / recorder.MARKER).touch()
+        wrote = lambda cam: sum(f.stat().st_size for f in self.root.glob(f"cam{cam}/*/*.mp4"))
+        with mock.patch.object(recorder, "SYNC_SECS", 0.3):
+            self.rec.start(); time.sleep(1.5)
+            self.assertGreater(wrote(4), 0); self.assertEqual(wrote(5), 0)
+            self.wanted = [5]; time.sleep(3)            # a camera added, another taken off
+            self.assertGreater(wrote(5), 0); self.assertLess(self.rec.silent_for(5), 3)
+            before = wrote(4); time.sleep(1); self.assertEqual(wrote(4), before)
+            self.wanted = [4, 5]; time.sleep(2); self.assertGreater(wrote(4), before)
 
     def test_restarts_when_stalled(self):
         (self.root / recorder.MARKER).touch()

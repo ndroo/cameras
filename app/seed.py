@@ -14,7 +14,7 @@ def main():
     for name, sort in HOUSES:
         if not db.one("SELECT id FROM houses WHERE name=?", name):
             slug = name.lower().replace(" ", "-")
-            db.run("INSERT INTO houses(name,slug,sort) VALUES(?,?,?)", name, slug, sort)
+            db.run("INSERT INTO houses(name,slug,sort,record) VALUES(?,?,?,?)", name, slug, sort, 0 if name == "180 Beatrice" else 1)
     hid = {h["name"]: h["id"] for h in db.q("SELECT * FROM houses")}
 
     admin_phone = sms.normalize_phone(os.environ.get("ADMIN_PHONE", ""))
