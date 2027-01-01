@@ -93,7 +93,23 @@ class Saved(unittest.TestCase):
         self.assertEqual(main._playback, {})                                 # the card isn't touched
 
     def test_paced(self):
-        t = time.time(); self.web.get(f"/stream/4/clip.mp4?start={T0}&end={T0 + 40}"); self.assertGreater(time.time() - t, 8)
+        url = f"/stream/4/clip.mp4?start={T0}&end={T0 + 40}"
+        size = len(self.web.get(url).content)
+        with mock.patch.object(main, "SAVED_BURST", size // 2), mock.patch.object(main, "SAVED_RATE", size // 4):
+            for more, least, most in (("", 1.5, 6), ("&speed=4", 0.3, 1.9), ("&download=1", 0, 1.5)):
+                t = time.time(); self.assertEqual(len(self.web.get(url + more).content), size)
+                self.assertGreater(time.time() - t, least, more); self.assertLess(time.time() - t, most, more)
+
+    def test_footage_with_holes_is_not_held_back(self):
+        """Dropped frames make the footage's clock jump; that must not slow down sending it."""
+        holed = os.path.join(tempfile.mkdtemp(), "h.mp4")
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=15", "-t", "60", "-vf", "select='lt(mod(t,10),2)'",
+                        "-fps_mode", "vfr", "-c:v", "libx264", "-g", "15", "-pix_fmt", "yuv420p", "-movflags", "+frag_keyframe+empty_moov+default_base_moof", holed], check=True)
+        with mock.patch.object(self, "sample", holed):
+            for i in range(5):
+                self.save(T0 + 600 + 60 * i, 60)
+        t = time.time(); r = self.web.get(f"/stream/4/clip.mp4?start={T0 + 600}&end={T0 + 900}")
+        self.assertLess(time.time() - t, 5); self.assertGreater(seconds(r.content), 250)      # each file ends on a hole
 
     def test_several_people_can_watch(self):
         for _ in range(3):

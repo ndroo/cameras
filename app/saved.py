@@ -58,9 +58,8 @@ def days(root, cam_id, tz):
     return out
 
 
-def start_ffmpeg(root, cam_id, a, b, out_args, pace=None):
-    """ffmpeg joining the saved files for a..b (video and sound copied as they are). pace: at most this many times
-    playing speed, after a quick first 20 s, so a browser isn't handed 15 minutes at once."""
+def start_ffmpeg(root, cam_id, a, b, out_args):
+    """ffmpeg joining the saved files for a..b (video and sound copied as they are)."""
     fs = files(root, cam_id, a, b)
     if not fs:
         raise FileNotFoundError("nothing saved for that stretch")
@@ -72,10 +71,8 @@ def start_ffmpeg(root, cam_id, a, b, out_args, pace=None):
     lst = tempfile.NamedTemporaryFile("w+", suffix=".txt")
     lst.write("ffconcat version 1.0\n" + "".join(f"file 'file:{p}'\n" + (f"inpoint {lead}\n" if i == 0 and lead else "")
                                                  for i, (_, _, p) in enumerate(fs))); lst.flush()
-    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error"]
-    if pace:
-        cmd += ["-readrate", str(pace), "-readrate_initial_burst", "20"]
-    cmd += ["-f", "concat", "-safe", "0", "-i", lst.name, "-t", str(round(b - a + skip - lead, 2)),
+    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+           "-f", "concat", "-safe", "0", "-i", lst.name, "-t", str(round(b - a + skip - lead, 2)),
             "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", *out_args]
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     p.list_file = lst           # goes away with the process object
