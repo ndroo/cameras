@@ -1548,17 +1548,30 @@ def _clip_headers(cam, start, download):
     return headers
 
 
+# How fast saved footage goes to a player, so it isn't handed 15 minutes at once: the first SAVED_BURST bytes (about a
+# minute) straight away, then SAVED_RATE bytes a second (at least twice what a camera records) times the playing speed.
+# Counted in bytes, not with ffmpeg's -readrate: that goes by the footage's clock, and where the camera's Wi-Fi dropped
+# frames the clock jumps, so the player was sent next to nothing and sat on "Buffering".
+SAVED_BURST = 12_000_000
+SAVED_RATE = 500_000
+
+
 async def _saved_clip(cam, start, end, download, speed):
     """Footage from the server's own drive: any number of people at once, and the camera isn't involved."""
     loop = asyncio.get_event_loop()
     ff = await loop.run_in_executor(None, lambda: saved.start_ffmpeg(
-        RECORD_DIR, cam["id"], start, end, ["-flush_packets", "1", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1"],
-        pace=None if download else max(1.0, min(speed, 16)) * 1.5))
+        RECORD_DIR, cam["id"], start, end, ["-flush_packets", "1", "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1"]))
+    rate = SAVED_RATE * max(1.0, min(speed, 16))
 
     async def body():
+        sent, began = 0, loop.time()
         try:
             while data := await loop.run_in_executor(_live_pool, ff.stdout.read1, 65536):
                 yield data
+                sent += len(data)
+                ahead = (sent - SAVED_BURST) / rate - (loop.time() - began)
+                if ahead > 0 and not download:
+                    await asyncio.sleep(ahead)
         finally:
             ff.kill()
             await loop.run_in_executor(None, ff.wait)
